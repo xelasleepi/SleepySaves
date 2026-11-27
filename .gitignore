@@ -1,0 +1,6 @@
+# Save outputs and benchmark intermediates
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+*.json

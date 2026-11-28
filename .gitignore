@@ -4,3 +4,4 @@
 *.rbxm
 *.rbxmx
 *.json
+tests/.cache/

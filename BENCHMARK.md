@@ -1,9 +1,9 @@
 # SSI vs the community saveinstance
 
-Measured 2026-11-27 in Roblox Studio, on the same place, the same objects and in the same session.
+Measured 2026-11-27 in Roblox Studio, on the same place, the same objects and in the same session. Section 2 was re-run with SSI 1.3.0 on 2026-11-28, with the same result: 35,154 / 35,160 values, the same six misses, and an 85 KB file.
 
-- **SSI**: `ssi.luau` 1.2.0 (this repo). It was written by an AI (Claude, by Anthropic), and so were this benchmark and its scripts.
-- **Fork**: `verysigmapro/UniversalSynSaveInstance-With-Save-Terrain`, `saveinstance.luau`, 3,487 lines. This is the file the old config loaded. The original `luau/UniversalSynSaveInstance` now returns 404.
+- **SSI**: `ssi.luau` 1.2.0 (this repo; section 2 re-checked with 1.3.0). It was written by an AI (Claude, by Anthropic), and so were this benchmark and its scripts.
+- **Fork**: `verysigmapro/UniversalSynSaveInstance-With-Save-Terrain`, `saveinstance.luau`, 3,487 lines. This is the file the old config loaded. The original `luau/UniversalSynSaveInstance` repo on GitHub returns 404. USSI itself continues at [codeberg.org/phoriah/UniversalSynSaveInstance](https://codeberg.org/phoriah/UniversalSynSaveInstance), and that version is much newer than this fork; this page doesn't measure it yet.
 
 ## 1. Does it start?
 
@@ -86,6 +86,8 @@ The whole 66k-instance place, in the same minute, with decompiling stubbed for b
 | Hidden scripts (required, then parented to nil or destroyed) | getnilinstances, getinstances, getloadedmodules, getrunningscripts, getscripts | getnilinstances |
 | Animations | recovers KeyframeSequences | no |
 | Terrain without SmoothGrid access | voxel dump plus a rebuild module | no |
+| Scripts-only save | only the path to each script | the whole top-level tree around each script (its source has a TODO for the path-only version) |
+| USSI's snippet and option names | yes (`saveinstance.luau`, case-insensitive, unknown names reported) | yes (unknown names ignored silently) |
 
 ## Reproducing it
 

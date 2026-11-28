@@ -11,7 +11,9 @@
 		loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/ssi.luau"))()
 		loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/ssi.luau"))({ Format = "xml" })
 	or set getgenv().SSI_OPTIONS = { ... } before running, or run a local copy with loadstring(readfile("ssi.luau"))().
-	Every option is in DEFAULTS below and in docs/OPTIONS.md.
+	What to save can go first: (game, options), (workspace.Map, options), ({ a, b }, options).
+	Every option is in DEFAULTS below and in docs/OPTIONS.md. Names are case-insensitive, and USSI's names work
+	too; saveinstance.luau in the repo takes the usual UniversalSynSaveInstance snippet unchanged.
 
 	What it does beyond a plain dump:
 	  - Binary output by default (LZ4-compressed chunks, roughly 9x smaller than XML); checked by reading the
@@ -32,12 +34,14 @@
 	and cannot be saved by anything that runs on the client.
 ]]
 
-local SSI_VERSION = "1.2.0"
+local SSI_VERSION = "1.3.0"
 
 local DEFAULTS = {
 	-- What to save
-	Mode = "place", -- "place" saves the whole game; "objects" saves only Options.Objects as a model (.rbxm / .rbxmx)
+	Mode = "place", -- "place" saves the whole game; "objects" saves only Options.Objects as a model (.rbxm / .rbxmx);
+	-- "scripts" is "place" with ScriptsOnly. USSI's "full", "optimized" and "invalidmode" work too.
 	Objects = nil, -- { Instance } for Mode = "objects"
+	ScriptsOnly = false, -- keep only scripts and the instances on the way to them
 	SavePlayerCharacters = false, -- other players' characters in Workspace
 	SaveLocalCharacter = false, -- keep your own character in Workspace
 	SaveLocalPlayer = true, -- PlayerGui, PlayerScripts, Backpack, StarterGear into SSI_Saved
@@ -49,8 +53,9 @@ local DEFAULTS = {
 	IgnoreDefaultProperties = false, -- true omits values equal to a fresh Instance.new (smaller file)
 	IgnoreList = {}, -- Instances or ClassNames to skip with their descendants
 	IgnoreProperties = {}, -- property names ("Transparency") or "Class.Property" ("Part.Color") never written
+	MaxDepth = 1000, -- deeper instances move up under their ancestor at this depth (Studio can't open ~1750 levels)
 	ExtraInstances = {}, -- more instances to save (e.g. from CoreGui or nil), under ServerStorage.SSI_Saved.Extra
-	Anonymous = false, -- replace your Name/DisplayName/UserId in saved strings and scripts
+	Anonymous = false, -- replace your Name/DisplayName/UserId in saved strings and scripts; or { Name = "x", UserId = 1 }
 
 	-- Scripts
 	Decompile = true,
@@ -59,6 +64,14 @@ local DEFAULTS = {
 	DecompileIgnore = {}, -- Instances or ClassNames whose scripts are not decompiled
 	DecompileCache = true, -- remember decompiled scripts on disk (per place), so a second save skips them
 	DecompileThreads = 1, -- how many executor decompile calls may run at once (only helps when decompile yields)
+	CrashGuard = true, -- note each script before decompiling it; one that crashed the game is skipped next time
+	RecoverScriptsFromAssets = true, -- original source of scripts from published assets (server Scripts too); "prefer"
+	-- uses it even when decompiling works
+	MaxAssetLoads = 100, -- assets loaded for that, at most
+	AssetBudgetSeconds = 60,
+	SourceCache = nil, -- { [script] = source } used as-is instead of decompiling
+	BytecodeTimeout = 3, -- seconds a getscriptbytecode call may take
+	RetryCrashedScripts = false, -- true decompiles scripts that crashed an earlier save again
 	-- Web decompiler: sends the game's client bytecode to a third-party service (nothing else: no place id, no account)
 	WebDecompile = false, -- true / "fallback": only scripts the executor can't decompile; "prefer": web first, executor as backup
 	WebDecompiler = "luacid", -- preset name, a table ({ Url, Key, Query, PerMinute, InFlight, ... }) or function(bytecode, script)
@@ -66,6 +79,8 @@ local DEFAULTS = {
 
 	-- Hidden data
 	UseGetProperties = true, -- Volt-style getproperties(instance) bulk reads
+	UseGetHiddenProperty = true, -- false never calls gethiddenproperty (for executors where it crashes)
+	UseEncodingService = true, -- native zstd, base64 and md5 through EncodingService
 	UseSerializationService = true, -- engine serializer as a hidden-property source
 	OracleClasses = {
 		"PartOperation", "MeshPart", "Terrain", "BaseWrap", "FloatCurve", "RotationCurve", "MarkerCurve",
@@ -74,6 +89,8 @@ local DEFAULTS = {
 		"Humanoid", "Decal", "WrapTarget",
 	},
 	OracleBatch = 64,
+	UnreadableUnions = "keep", -- unions whose geometry can't be read load invisible: "part" saves them as Parts
+	TreatUnionsAsParts = false, -- every union and intersection becomes a Part (USSI's option)
 	TerrainVoxelFallback = true, -- when SmoothGrid can't be read, dump voxels + a Studio rebuild module
 	TerrainBounds = nil, -- { Min = Vector3, Max = Vector3 } in studs; default: loaded parts' bounds + padding
 	TerrainScanPadding = 512,
@@ -103,7 +120,8 @@ local DEFAULTS = {
 
 	-- Output
 	Format = "binary", -- "binary" (.rbxl/.rbxm, several times smaller) or "xml" (.rbxlx/.rbxmx)
-	Compress = true, -- LZ4-compress binary chunks
+	Compress = true, -- true: zstd through EncodingService (native), else LZ4; or "zstd", "lz4", false
+	CompressionLevel = 6, -- zstd level, 1 (fastest) to 22 (smallest)
 	VerifyWrite = true, -- read the file back; if the executor mangled it, write XML instead
 	Folder = "SSI",
 	FileName = nil, -- default: "<place name> [<placeId>] <date>"
@@ -114,7 +132,14 @@ local DEFAULTS = {
 	ShowStatus = true,
 	AntiIdle = true,
 	SafeMode = false, -- kick yourself after streaming so the server and anti-cheat can't change or stop the save
+	KillAllScripts = false, -- stop the game's LocalScripts and client Scripts before saving (SafeMode turns this on)
+	BoostFPS = false, -- turn 3D rendering off while saving, for speed (SafeMode turns this on)
 	Callback = nil, -- function(result) called when the save finishes
+	DataCallback = nil, -- function(data, format): gets the file contents, and no place file is written
+	CopyToClipboard = false, -- also put the result on the clipboard (setrbxclipboard), to paste into Studio
+	OnProgress = nil, -- function(stage, done, total)
+	ReadMe = true, -- put a README module with notes and run info in SSI_Saved
+	ShutdownWhenDone = false, -- close the game after a successful save
 	ApiDumpURLs = {
 		"https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/Full-API-Dump.json",
 		"https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json",
@@ -127,14 +152,293 @@ local DEFAULTS = {
 ----------------------------------------------------------------------
 -- Options
 ----------------------------------------------------------------------
-local passed = ...
+-- Call forms: (options), (game, options), (instance, options), ({ instances }, options), (instance), ({ instances }).
+-- Option names are case-insensitive, and UniversalSynSaveInstance's names and aliases are understood too.
+local OPTIONAL_KEYS = {
+	"Objects", "TerrainBounds", "StreamBounds", "StreamY", "StreamYLayers", "FileName", "Callback", "DataCallback",
+	"SourceCache",
+	"WebDecompilerKey", "Env", "TestExports", "SkipLoadWait",
+}
+local passed, passed2 = ...
+local target
+if typeof(passed) == "Instance" or (type(passed) == "table" and typeof(passed[1]) == "Instance") then
+	target, passed = passed, passed2
+end
 if type(passed) ~= "table" then
+	-- selene: allow(global_usage)
 	passed = (type(getgenv) == "function" and getgenv().SSI_OPTIONS) or _G.SSI_OPTIONS or shared.SSI_OPTIONS
 end
 local Options = table.clone(DEFAULTS)
-if type(passed) == "table" then
-	for k, v in passed do
-		Options[k] = v
+local unknownOptions, ussiNotes = {}, {}
+local explicitOptions = {} -- options the user set, so automatic changes never override them
+do
+	local canonical = {}
+	for k in DEFAULTS do
+		canonical[string.lower(k)] = k
+	end
+	for _, k in OPTIONAL_KEYS do
+		canonical[string.lower(k)] = k
+	end
+	local given = {}
+	if type(passed) == "table" then
+		for k, v in passed do
+			if type(k) == "string" then
+				given[string.lower(k)] = { key = k, value = v }
+			end
+		end
+	end
+	-- UniversalSynSaveInstance option names. Two names exist in both with different meanings (IgnoreNotArchivable,
+	-- Callback); they follow USSI when the options are USSI-style (any USSI-only name, or __USSI = true).
+	local USSI_ONLY = {
+		noscripts = true, timeout = true, filepath = true, object = true, ismodel = true,
+		decompilejobless = true, scriptcache = true, removeplayercharacters = true, isolatelocalplayer = true,
+		isolatelocalplayercharacter = true, isolateplayers = true, isolatestarterplayer = true, saveplayers = true,
+		ignorespecialproperties = true, ignoredefaultplayerscripts = true, ignoredefaultprops = true,
+		ignorearchivable = true, savenotcreatable = true, savenoncreatable = true, notcreatablefixes = true,
+		nilinstancesfixes = true, savecacheinterval = true, alternativewritefile = true, ignoresharedstrings = true,
+		sharedstringoverwrite = true, ignorepropertiesofnotscriptsonscriptsmode = true,
+		__debug_mode = true, removeplayers = true, decomptype = true, binary = true, __ussi = true,
+		compressionmode = true, disablecompression = true,
+	}
+	local ussiStyle = false
+	for lk, e in given do
+		if USSI_ONLY[lk] then
+			ussiStyle = true
+		elseif lk == "mode" then -- SSI's Mode too (names are case-insensitive): only USSI's own values count
+			local m = string.lower(tostring(e.value))
+			if m ~= "place" and m ~= "objects" and m ~= "scripts" then
+				ussiStyle = true
+			end
+		end
+	end
+	local function take(lk)
+		local e = given[lk]
+		given[lk] = nil
+		if e then
+			return true, e.value
+		end
+		return false, nil
+	end
+	-- USSI names that SSI accepts but doesn't need (it does these things on its own, or they don't apply)
+	local NO_EFFECT = {
+		scriptcache = "scripts are always deduplicated", isolateplayers = "Player objects can't be loaded by Studio",
+		saveplayers = "Player objects can't be loaded by Studio", isolatestarterplayer = "StarterPlayer is saved as is",
+		savenotcreatable = "classes Studio can't create always become Folders",
+		savenoncreatable = "classes Studio can't create always become Folders",
+		notcreatablefixes = "classes Studio can't create always become Folders",
+		nilinstancesfixes = "nil instances get wrappers automatically",
+		savecacheinterval = "see FlushBytes", alternativewritefile = "appendfile is used automatically",
+		ignoresharedstrings = "SharedStrings are always written", sharedstringoverwrite = "not needed",
+		ignorepropertiesofnotscriptsonscriptsmode = "ScriptsOnly keeps the properties of the instances on the way",
+		__debug_mode = "see report.json", removeplayers = "Player objects are never saved", decomptype = "deprecated",
+		ismodel = "objects are always saved as a model", __ussi = "",
+	}
+	for lk, why in NO_EFFECT do
+		local had = take(lk)
+		if had and why ~= "" then
+			table.insert(ussiNotes, lk .. " (" .. why .. ")")
+		end
+	end
+	-- USSI's own aliases and inverted names
+	local function set(key, v)
+		given[string.lower(key)] = { key = key, value = v }
+	end
+	local had, v
+	if ussiStyle then
+		had, v = take("ignorenotarchivable") -- USSI's meaning is the opposite of SSI's
+		if had then
+			set("IgnoreNotArchivable", not v)
+		end
+		had, v = take("callback") -- USSI hands the file contents to Callback instead of writing a file
+		if had and type(v) == "function" then
+			local userCallback = v
+			set("DataCallback", function(data)
+				userCallback(data)
+			end)
+		end
+	end
+	had, v = take("filepath")
+	if had and type(v) == "string" then
+		set("FileName", v)
+	end
+	had, v = take("noscripts")
+	if had then
+		set("Decompile", not v)
+	end
+	had, v = take("decompilejobless") -- only already-decompiled (cached) sources
+	if had and v then
+		set("Decompile", false)
+	end
+	had, v = take("timeout")
+	if had and tonumber(v) then
+		set("DecompileTimeout", if tonumber(v) < 0 then math.huge else tonumber(v))
+	end
+	had, v = take("removeplayercharacters")
+	if had then
+		set("SavePlayerCharacters", not v)
+	end
+	had, v = take("isolatelocalplayer")
+	if had and v then
+		set("SaveLocalPlayer", true)
+	end
+	had, v = take("isolatelocalplayercharacter")
+	if had then
+		set("SaveLocalCharacter", v and true or false)
+	end
+	had, v = take("ignorespecialproperties")
+	if had then
+		set("UseGetHiddenProperty", not v)
+	end
+	had, v = take("ignoredefaultplayerscripts")
+	if had then
+		set("SkipRobloxDefaults", v and true or false)
+	end
+	had, v = take("ignoredefaultprops")
+	if had then
+		set("IgnoreDefaultProperties", v)
+	end
+	had, v = take("ignorearchivable") -- USSI: true = save Archivable = false instances too
+	if had then
+		set("IgnoreNotArchivable", not v)
+	end
+	had, v = take("binary")
+	if had then
+		set("Format", v and "binary" or "xml")
+	end
+	-- the many other names USSI accepts for the same options
+	local SAME = {
+		blacklist = "IgnoreList", classignorelist = "IgnoreList", ignoreclasses = "IgnoreList", ignoreinstances = "IgnoreList",
+		instanceignorelist = "IgnoreList", instancesblacklist = "IgnoreList", decompilescripts = "Decompile",
+		decompiler = "Decompile", scriptdecompile = "Decompile", usedecompiler = "Decompile", savescripts = "Decompile",
+		decompilertimeout = "DecompileTimeout", embedbytecode = "SaveBytecode", ignoreproperty = "IgnoreProperties",
+		savenil = "NilInstances", savenilinstances = "NilInstances", showprogress = "ShowStatus", progress = "ShowStatus",
+		status = "ShowStatus", statustext = "ShowStatus", savecharacters = "SavePlayerCharacters",
+		clipboard = "CopyToClipboard", anonymousmode = "Anonymous",
+	}
+	for alias, key in SAME do
+		had, v = take(alias)
+		if had then
+			set(key, v)
+		end
+	end
+	for _, alias in { "nodecompile", "skipscripts", "nullifyscripts" } do
+		had, v = take(alias)
+		if had then
+			set("Decompile", not v)
+		end
+	end
+	had, v = take("path")
+	if had and type(v) == "string" then
+		set("FileName", v)
+	end
+	had, v = take("xml")
+	if had then
+		set("Format", v and "xml" or "binary")
+	end
+	for _, alias in { "noxml", "saveasbinary" } do
+		had, v = take(alias)
+		if had then
+			set("Format", v and "binary" or "xml")
+		end
+	end
+	had, v = take("riskyservicesdisabled")
+	if had and type(v) == "table" and v.Encoding then
+		set("UseEncodingService", false)
+	end
+	for _, alias in { "model", "savemodel", "root" } do
+		had, v = take(alias)
+		if had and typeof(v) == "Instance" then
+			given.object = given.object or { key = "Object", value = v }
+		end
+	end
+	local NOTES = {
+		debug = "see report.json", verbose = "see report.json",
+		overwrite = "file names include the date and time", avoidfileoverwrite = "file names include the date and time",
+	}
+	for alias, why in NOTES do
+		if take(alias) then
+			table.insert(ussiNotes, alias .. " (" .. why .. ")")
+		end
+	end
+	for _, alias in { "compressionmode", "compression" } do
+		had, v = take(alias)
+		if had then
+			set("Compress", v)
+		end
+	end
+	had, v = take("disablecompression")
+	if had and v then
+		set("Compress", false)
+	end
+	local hadObject, object = take("object")
+	local hadMode, mode = take("mode")
+	for lk, e in given do
+		local key = canonical[lk]
+		if key then
+			Options[key] = e.value
+			explicitOptions[key] = true
+		else
+			table.insert(unknownOptions, e.key)
+		end
+	end
+	table.sort(unknownOptions)
+	for _, key in { "IgnoreList", "DecompileIgnore", "IgnoreProperties", "ExtraInstances" } do
+		local t = Options[key]
+		if type(t) ~= "table" then
+			Options[key] = {}
+		elseif #t == 0 and next(t) ~= nil then
+			local list = {}
+			for k, val in t do
+				if val then
+					table.insert(list, k)
+				end
+			end
+			Options[key] = list
+		end
+	end
+	-- What to save: an explicit target first, then USSI's Object, then the mode
+	if hadObject and typeof(object) == "Instance" and not target then
+		target = object
+	end
+	if not hadMode and type(Options.Mode) == "string" and string.lower(Options.Mode) == "scripts" then
+		hadMode, mode = true, "scripts"
+	end
+	if hadMode and type(mode) == "string" then
+		local m = string.lower(mode)
+		if m == "scripts" then
+			Options.ScriptsOnly = true
+			if not target then
+				Options.Mode = "place"
+			end
+		elseif m == "full" or m == "optimized" or m == "place" then
+			Options.Mode = "place"
+		elseif m == "objects" then
+			Options.Mode = "objects"
+		else -- USSI's "invalidmode": only ExtraInstances (and Object), as a model
+			local list = {}
+			if typeof(target) == "Instance" and target ~= game then
+				table.insert(list, target)
+			elseif type(target) == "table" then
+				for _, inst in target do
+					table.insert(list, inst)
+				end
+			end
+			for _, inst in (type(Options.ExtraInstances) == "table" and Options.ExtraInstances or {}) do
+				table.insert(list, inst)
+			end
+			Options.Mode, Options.Objects, Options.ExtraInstances, target = "objects", list, {}, nil
+		end
+	end
+	if target == game then
+		Options.Mode = "place"
+	elseif typeof(target) == "Instance" then
+		Options.Mode, Options.Objects = "objects", { target }
+	elseif type(target) == "table" then
+		Options.Mode, Options.Objects = "objects", target
+	end
+	Options.Mode = if string.lower(tostring(Options.Mode)) == "objects" then "objects" else "place"
+	if ussiStyle then
+		table.insert(ussiNotes, 1, "USSI-style options: IgnoreNotArchivable and Callback use USSI's meaning")
 	end
 end
 local ENV = Options.Env or {}
@@ -211,6 +515,7 @@ local X = {
 	getinstances = fn("getinstances"),
 	getloadedmodules = fn("getloadedmodules", "get_loaded_modules"),
 	getrunningscripts = fn("getrunningscripts", "get_running_scripts"),
+	setrbxclipboard = fn("setrbxclipboard"),
 	getscripts = fn("getscripts", "get_scripts"),
 	request = fn("request", "http_request", "http.request"),
 	httpget = fn("httpget"),
@@ -235,6 +540,7 @@ local function log(...)
 end
 local function warnf(...)
 	warn("[SSI]", ...)
+	trace("warning: " .. table.concat({ ... }, " "))
 end
 
 ----------------------------------------------------------------------
@@ -244,11 +550,20 @@ local function index(obj, key)
 	return obj[key]
 end
 
+-- Seconds spent per phase, reported in the result and report.json (proof of where the time goes)
+local Timings = {}
+local function addTime(name, since)
+	local now = os.clock()
+	Timings[name] = (Timings[name] or 0) + (now - since)
+	return now
+end
+
 local lastYield = os.clock()
 local function maybeYield()
 	if os.clock() - lastYield > 0.025 then
+		local t = os.clock()
 		task.wait()
-		lastYield = os.clock()
+		lastYield = addTime("yielding", t)
 	end
 end
 
@@ -308,7 +623,92 @@ local function base64Luau(s)
 	return buffer.tostring(out)
 end
 
+-- EncodingService is an engine service, so every client has it: native zstd, base64 and md5. Each one is used
+-- only after a known-answer test, and the executor's own functions still come first where they exist.
+local Encoding = {}
+do
+	local okS, es = pcall(game.GetService, game, "EncodingService")
+	if okS and es and not ENV.noEncodingService and Options.UseEncodingService ~= false then
+		local okA, zstdAlgo = pcall(function()
+			return Enum.CompressionAlgorithm.Zstd
+		end)
+		if okA and zstdAlgo then
+			local probe = string.rep("SSI zstd probe 0123456789 ", 40) .. "\0\1\2\255tail"
+			local okC, c = pcall(function()
+				return es:CompressBuffer(buffer.fromstring(probe), zstdAlgo, 3)
+			end)
+			if okC and typeof(c) == "buffer" and buffer.len(c) < #probe and buffer.readu32(c, 0) == 0xFD2FB528 then
+				local okD, d = pcall(function()
+					return es:DecompressBuffer(c, zstdAlgo)
+				end)
+				if okD and typeof(d) == "buffer" and buffer.tostring(d) == probe then
+					Encoding.zstd = function(str, level)
+						local ok, out = pcall(function()
+							return es:CompressBuffer(buffer.fromstring(str), zstdAlgo, level)
+						end)
+						return ok and typeof(out) == "buffer" and buffer.tostring(out) or nil
+					end
+					Encoding.unzstd = function(buf, off, len)
+						local part = buffer.create(len)
+						buffer.copy(part, 0, buf, off, len)
+						local ok, out = pcall(function()
+							return es:DecompressBuffer(part, zstdAlgo)
+						end)
+						return ok and typeof(out) == "buffer" and out or nil
+					end
+				end
+			end
+		end
+		local long = {}
+		for i = 1, 300 do
+			long[i] = string.char((i * 7) % 256)
+		end
+		long = table.concat(long)
+		local okB, b = pcall(function()
+			return buffer.tostring(es:Base64Encode(buffer.fromstring("\0\1\255hello")))
+		end)
+		local okL, l = pcall(function()
+			return buffer.tostring(es:Base64Encode(buffer.fromstring(long)))
+		end)
+		if okB and b == "AAH/aGVsbG8=" and okL and l == base64Luau(long) then
+			Encoding.base64 = function(str)
+				local ok, out = pcall(function()
+					return es:Base64Encode(buffer.fromstring(str))
+				end)
+				return ok and typeof(out) == "buffer" and buffer.tostring(out) or nil
+			end
+		end
+		local okH, hashAlgo = pcall(function()
+			return Enum.HashAlgorithm.Md5
+		end)
+		if okH and hashAlgo then
+			local function viaEs(str)
+				local ok, h = pcall(function()
+					return es:ComputeBufferHash(buffer.fromstring(str), hashAlgo)
+				end)
+				if ok and typeof(h) == "buffer" and buffer.len(h) == 16 then
+					return buffer.tostring(h)
+				elseif ok and type(h) == "string" and #h == 32 and h:match("^%x+$") then
+					return (h:gsub("%x%x", function(x)
+						return string.char(tonumber(x, 16))
+					end))
+				end
+				return nil
+			end
+			Encoding.md5Probe = viaEs
+		end
+	end
+end
+
 local base64 = base64Luau
+if Encoding.base64 then
+	base64 = function(str)
+		if str == "" then
+			return ""
+		end
+		return Encoding.base64(str) or base64Luau(str)
+	end
+end
 if X.b64 then
 	local ok, a = pcall(X.b64, "hello")
 	local ok2, b = pcall(X.b64, "\0\1\255")
@@ -403,6 +803,14 @@ if X.hash then
 	if viaNative("") == md5Luau("") and viaNative("abc") == md5Luau("abc") then
 		md5 = function(s)
 			return viaNative(s) or md5Luau(s)
+		end
+	end
+end
+if md5 == md5Luau and Encoding.md5Probe then
+	local viaEs = Encoding.md5Probe
+	if viaEs("") == md5Luau("") and viaEs("abc") == md5Luau("abc") then
+		md5 = function(s)
+			return viaEs(s) or md5Luau(s)
 		end
 	end
 end
@@ -581,6 +989,31 @@ local function lz4Compress(s)
 	return buffer.readstring(b, 0, len)
 end
 
+-- Chunk compression for the binary writer. Roblox reads LZ4 and zstd chunks (zstd is told apart by its magic
+-- number). zstd goes through EncodingService, so it's native on every client and makes smaller files.
+local Compression = { name = "none" }
+do
+	local want = Options.Compress
+	if type(want) == "string" then
+		want = string.lower(want)
+	end
+	local level = math.clamp(math.floor(tonumber(Options.CompressionLevel) or 6), 1, 22)
+	if want == true or want == "zstd" then
+		if Encoding.zstd then
+			Compression.name = "zstd"
+			Compression.compress = function(str)
+				return Encoding.zstd(str, level) or lz4Compress(str)
+			end
+		else
+			want = "lz4"
+		end
+	end
+	if want == "lz4" then
+		Compression.name = lz4NativeCompress and "lz4 (native)" or "lz4 (luau)"
+		Compression.compress = lz4Compress
+	end
+end
+
 ----------------------------------------------------------------------
 -- XML text helpers
 ----------------------------------------------------------------------
@@ -595,9 +1028,11 @@ if Options.Anonymous and Players.LocalPlayer then
 			table.insert(repl, { from, to })
 		end
 	end
-	add(lp.Name, "Player")
-	add(lp.DisplayName, "Player")
-	add(tostring(lp.UserId), "1")
+	local a = type(Options.Anonymous) == "table" and Options.Anonymous or {}
+	local name, id = tostring(a.Name or "Player"), tostring(a.UserId or "1")
+	add(lp.Name, name)
+	add(lp.DisplayName, name)
+	add(tostring(lp.UserId), id)
 	anonymize = function(s)
 		for _, r in repl do
 			if string.find(s, r[1], 1, true) then
@@ -1062,9 +1497,13 @@ do
 				pos += ulen
 			else
 				if rd32(buf, pos) == 0xFD2FB528 then
-					error("zstd-compressed chunk, not supported")
+					data = Encoding.unzstd and Encoding.unzstd(buf, pos, clen)
+					if not data or buffer.len(data) ~= ulen then
+						error("zstd-compressed chunk that EncodingService couldn't decompress")
+					end
+				else
+					data = lz4(buf, pos, clen, ulen)
 				end
-				data = lz4(buf, pos, clen, ulen)
 				pos += clen
 			end
 			if name == "SSTR" then
@@ -1284,7 +1723,8 @@ local function httpGet(url)
 		return ok and type(r) == "string" and r or nil
 	end
 	local ok, r = pcall(function()
-		return game:HttpGet(url, true)
+		-- selene: allow(incorrect_standard_library_use)
+		return game:HttpGet(url, true) -- executors add HttpGet to game
 	end)
 	if ok and type(r) == "string" and #r > 0 then
 		return r
@@ -1723,6 +2163,33 @@ function Status.init()
 	end)
 end
 
+-- Progress with a percentage and a time estimate, plus Options.OnProgress(stage, done, total)
+local stageStart = {}
+local function progress(stage, done, total)
+	local now = os.clock()
+	local started = stageStart[stage]
+	if not started or done <= 1 then
+		started = now
+		stageStart[stage] = now
+	end
+	local text
+	if total and total > 0 then
+		local pct = math.clamp(math.floor(done / total * 100), 0, 100)
+		local eta = ""
+		local spent = now - started
+		if done > 0 and spent > 2 and done < total then
+			eta = (", about %ds left"):format(math.ceil(spent / done * (total - done)))
+		end
+		text = ("%s %d / %d (%d%%%s)"):format(stage, done, total, pct, eta)
+	else
+		text = ("%s %d"):format(stage, done)
+	end
+	Status.set(text)
+	if type(Options.OnProgress) == "function" then
+		pcall(Options.OnProgress, stage, done, total)
+	end
+end
+
 function Status.done()
 	if Status.gui then
 		task.delay(8, function()
@@ -1912,7 +2379,7 @@ local function streamWholeMap()
 					end
 				end
 				if summary.requests % 10 == 0 then
-					Status.set(("streaming: %d requests"):format(summary.requests))
+					progress("streaming requests", summary.requests, Options.MaxStreamRequests)
 				end
 			end
 			if stop then
@@ -2210,7 +2677,11 @@ local Scripts = {
 	inflight = {}, -- key -> true while some thread decompiles it
 	disk = nil, -- stable key -> source, loaded from the per-place cache file
 	diskNew = 0,
-	stats = { decompiled = 0, web = 0, failed = 0, cached = 0, fromDisk = 0, server = 0, ignored = 0, empty = 0 },
+	stats = {
+		decompiled = 0, web = 0, failed = 0, cached = 0, fromDisk = 0, server = 0, ignored = 0, empty = 0,
+		crashSkipped = 0, versionProblems = 0, fromAssets = 0,
+	},
+	failures = {}, -- { path, reason } for report.json
 }
 local SCRIPT_CLASSES = { Script = true, LocalScript = true, ModuleScript = true }
 
@@ -2252,7 +2723,14 @@ end
 -- Some executors return "-- failed to decompile" style text instead of erroring. Comment-only output that
 -- mentions a failure counts as a failure, so the web fallback and the bytecode comment still kick in.
 local FAIL_WORDS = { "fail", "error", "unable", "timed out", "timeout", "unsupported", "not supported", "could not",
-	"couldn't", "cannot", "can't", "invalid" }
+	"couldn't", "cannot", "can't", "invalid", "unhandled", "irreducible", "not implemented" }
+-- Decompilers older than the game's bytecode say so in a few ways ("Bytecode version (12) unhandled", ...)
+local function isVersionProblem(text)
+	text = string.lower(tostring(text))
+	return string.find(text, "bytecode version", 1, true) ~= nil or string.find(text, "unsupported version", 1, true) ~= nil
+		or string.find(text, "version mismatch", 1, true) ~= nil or (string.find(text, "version", 1, true) ~= nil
+		and (string.find(text, "unhandled", 1, true) ~= nil or string.find(text, "unsupported", 1, true) ~= nil))
+end
 local function looksLikeFailure(src, bytecodeLen)
 	if string.match(src, "^%s*$") then
 		-- an empty script compiles to a few dozen bytes; empty output for anything bigger lost the code
@@ -2276,6 +2754,57 @@ local function looksLikeFailure(src, bytecodeLen)
 end
 
 local nativeBusy = 0
+-- Crash guard. Some decompilers crash the whole game on some scripts, and then every save of that game crashes
+-- at the same place. Before each executor decompile, the script's key goes into a small file; it's cleared when
+-- the save gets through the scripts. A key still in the file at the next start crashed the game: it's skipped
+-- from then on (and remembered in the decompile cache), or sent to the web decompiler when that's on.
+local Guard = { active = {}, crashed = {}, newlyCrashed = {}, enabled = false }
+local function guardPath()
+	return Options.Folder .. "/decompile-cache/" .. tostring(game.PlaceId) .. ".inflight.json"
+end
+function Guard.load()
+	Guard.enabled = Options.CrashGuard and X.writefile ~= nil and X.readfile ~= nil and not ENV.capture
+	if not Guard.enabled then
+		return
+	end
+	ensureFolder(Options.Folder)
+	ensureFolder(Options.Folder .. "/decompile-cache")
+	local text = safeReadFile(guardPath())
+	if text and #text > 2 then
+		local ok, t = pcall(HttpService.JSONDecode, HttpService, text)
+		if ok and type(t) == "table" then
+			for k, path in t do
+				Guard.crashed[k] = tostring(path)
+				table.insert(Guard.newlyCrashed, tostring(path))
+			end
+		end
+	end
+end
+function Guard.write()
+	local ok, text = pcall(HttpService.JSONEncode, HttpService, Guard.active)
+	if ok then
+		pcall(X.writefile, guardPath(), text)
+	end
+end
+function Guard.mark(key, path)
+	Guard.active[key] = path
+	Guard.write()
+end
+function Guard.unmark(key)
+	Guard.active[key] = nil -- not written: the next mark, or Guard.finish, overwrites the file anyway
+end
+function Guard.finish()
+	if Guard.enabled then
+		table.clear(Guard.active)
+		Guard.write()
+	end
+end
+
+local function fullName(inst)
+	local ok, n = pcall(inst.GetFullName, inst)
+	return ok and n or nameOf(inst)
+end
+
 local function nativeDecompile(scr, bytecode)
 	local limit = math.clamp(math.floor(tonumber(Options.DecompileThreads) or 1), 1, 32)
 	while nativeBusy >= limit do
@@ -2308,6 +2837,132 @@ local function hex(s)
 	end))
 end
 
+-- Original source from published assets. A model inserted from the Creator Store, or a package, keeps the
+-- asset id in SourceAssetId. Loading that asset gives its scripts as published: comments, names, and server
+-- Scripts too. Instances are matched by ClassName and Name from the asset's root down to the script.
+local AssetSources = { trees = {}, ids = setmetatable({}, { __mode = "k" }), loads = 0, started = nil }
+local function assetKey(inst)
+	return tostring(classOf(inst)) .. "\0" .. nameOf(inst)
+end
+local function assetTree(live, depth)
+	local node = { children = {} }
+	if SCRIPT_CLASSES[classOf(live) or ""] then
+		local ok, src = pcall(index, live, "Source")
+		if ok and type(src) == "string" then
+			node.source = src
+		end
+	end
+	local okK, kids = pcall(live.GetChildren, live)
+	if depth < 256 and okK then
+		for _, c in kids do
+			local k = assetKey(c)
+			if node.children[k] ~= nil then
+				node.children[k] = false -- two siblings with the same class and name can't be told apart
+			else
+				node.children[k] = assetTree(c, depth + 1)
+			end
+		end
+	end
+	return node
+end
+local function loadAssetTree(id)
+	local t = AssetSources.trees[id]
+	if t ~= nil then
+		return t
+	end
+	t = false
+	if AssetSources.loads < Options.MaxAssetLoads and os.clock() - AssetSources.started < Options.AssetBudgetSeconds then
+		AssetSources.loads += 1
+		local roots
+		local ok, loaded = pcall(function()
+			return game:GetService("InsertService"):LoadLocalAsset("rbxassetid://" .. id)
+		end)
+		if ok and typeof(loaded) == "Instance" then
+			roots = { loaded }
+		else
+			local okG, list = pcall(function()
+				return game:GetObjects("rbxassetid://" .. id)
+			end)
+			if okG and type(list) == "table" then
+				roots = list
+			end
+		end
+		if roots then
+			t = { children = {} }
+			for _, r in roots do
+				if typeof(r) == "Instance" then
+					local k = assetKey(r)
+					t.children[k] = if t.children[k] ~= nil then false else assetTree(r, 1)
+					pcall(r.Destroy, r)
+				end
+			end
+		end
+	end
+	AssetSources.trees[id] = t
+	return t
+end
+local function sourceAssetIdOf(inst)
+	local v = AssetSources.ids[inst]
+	if v == nil then
+		local ok, id = pcall(index, inst, "SourceAssetId")
+		v = ok and type(id) == "number" and id > 0 and id or false
+		AssetSources.ids[inst] = v
+	end
+	return v or nil
+end
+function AssetSources.find(scr)
+	if not Options.RecoverScriptsFromAssets then
+		return nil
+	end
+	AssetSources.started = AssetSources.started or os.clock()
+	local chain, walk = { scr }, scr
+	for _ = 1, 256 do
+		local id = sourceAssetIdOf(walk)
+		if id then
+			local node = loadAssetTree(id)
+			for i = #chain, 1, -1 do -- chain[#chain] is the asset's root, chain[1] the script
+				if not node then
+					break
+				end
+				node = node.children[assetKey(chain[i])]
+			end
+			if node and node.source then
+				return node.source, id
+			end
+		end
+		local ok, parent = pcall(index, walk, "Parent")
+		if not ok or parent == nil or parent == game then
+			break
+		end
+		walk = parent
+		table.insert(chain, walk)
+	end
+	return nil
+end
+local function fromAsset(src, id)
+	Scripts.stats.fromAssets += 1
+	return ("-- SSI: original source from asset %d, as it was published (changes made in the game after that aren't "
+		.. "included)\n"):format(id) .. src
+end
+
+local function bytecodeOf(scr)
+	if not X.getscriptbytecode then
+		return nil
+	end
+	local done, okR, res = false, false, nil
+	task.spawn(function()
+		okR, res = pcall(X.getscriptbytecode, scr)
+		done = true
+	end)
+	if not done then
+		local t0, limit = os.clock(), tonumber(Options.BytecodeTimeout) or 3
+		while not done and os.clock() - t0 < limit do
+			task.wait()
+		end
+	end
+	return if done and okR and type(res) == "string" then res else nil
+end
+
 local function computeSource(scr)
 	if not Options.Decompile and not Scripts.disk then
 		Scripts.stats.ignored += 1
@@ -2317,13 +2972,18 @@ local function computeSource(scr)
 		Scripts.stats.ignored += 1
 		return "-- SSI: in DecompileIgnore"
 	end
-	local bytecode
-	if X.getscriptbytecode then
-		local ok, bc = pcall(X.getscriptbytecode, scr)
-		if ok and type(bc) == "string" then
-			bytecode = bc
+	local given = type(Options.SourceCache) == "table" and Options.SourceCache[scr]
+	if type(given) == "string" then
+		Scripts.stats.cached += 1
+		return given
+	end
+	if Options.RecoverScriptsFromAssets == "prefer" then
+		local src, id = AssetSources.find(scr)
+		if src then
+			return fromAsset(src, id)
 		end
 	end
+	local bytecode = bytecodeOf(scr)
 	local cn = scr.ClassName
 	local isServer = false
 	if cn == "Script" then
@@ -2331,6 +2991,10 @@ local function computeSource(scr)
 		isServer = not (ok and rc == Enum.RunContext.Client)
 	end
 	if (bytecode == nil or bytecode == "") and isServer then
+		local src, id = AssetSources.find(scr)
+		if src then
+			return fromAsset(src, id)
+		end
 		Scripts.stats.server += 1
 		return "-- SSI: server Script. Its source never reaches the client, so it can't be saved."
 	end
@@ -2358,6 +3022,13 @@ local function computeSource(scr)
 	end
 	if Scripts.disk and (hashKey or next(Scripts.disk) ~= nil) then
 		getDiskKey()
+	end
+	local guardKey
+	local function getGuardKey() -- same value as the disk key, but needed even without a disk cache
+		if guardKey == nil then
+			guardKey = hashKey or (bytecode and bytecode ~= "" and hex(md5(bytecode))) or false
+		end
+		return guardKey or nil
 	end
 	key = key or bytecode
 	if key then
@@ -2392,17 +3063,35 @@ local function computeSource(scr)
 	if key then
 		Scripts.inflight[key] = true
 	end
+	-- the executor's decompile, behind the crash guard
+	local skipNative = false
+	local function native()
+		local gk = Guard.enabled and getGuardKey()
+		if gk and Guard.crashed[gk] and not Options.RetryCrashedScripts then
+			skipNative = true
+			return nil, "decompiling this script crashed the game during an earlier save, so it was skipped "
+				.. "(RetryCrashedScripts = true tries again)"
+		end
+		if gk then
+			Guard.mark(gk, fullName(scr))
+		end
+		local s1, e1 = nativeDecompile(scr, bytecode)
+		if gk then
+			Guard.unmark(gk)
+		end
+		return s1, e1
+	end
 	local src, err
 	if canWeb and (Web.mode == "prefer" or not X.decompile) then
 		src, err = Web.decompile(bytecode, scr)
 		if src then
 			Scripts.stats.web += 1
 		elseif X.decompile then
-			local s2, e2 = nativeDecompile(scr, bytecode)
+			local s2, e2 = native()
 			src, err = s2, s2 == nil and (Web.name .. ": " .. tostring(err) .. "; executor: " .. tostring(e2)) or nil
 		end
 	else
-		src, err = nativeDecompile(scr, bytecode)
+		src, err = native()
 		if not src and canWeb then
 			local s2, e2 = Web.decompile(bytecode, scr)
 			if s2 then
@@ -2421,10 +3110,32 @@ local function computeSource(scr)
 		if dk then
 			Scripts.disk[dk] = src
 			Scripts.diskNew += 1
+			Scripts.saveDiskSoon()
 		end
 	else
 		Scripts.stats.failed += 1
-		result = "-- SSI: decompile failed: " .. tostring(err):gsub("\n", " ") .. bytecodeComment(bytecode)
+		if skipNative then
+			Scripts.stats.crashSkipped += 1
+		end
+		local reason = tostring(err):gsub("\n", " ")
+		if isVersionProblem(reason) then
+			Scripts.stats.versionProblems += 1
+		end
+		local assetSrc, assetId = AssetSources.find(scr)
+		if assetSrc then
+			Scripts.stats.failed -= 1
+			if skipNative then
+				Scripts.stats.crashSkipped += 1
+			end
+			result = fromAsset(assetSrc, assetId)
+			if key then
+				Scripts.cache[key] = result
+				Scripts.inflight[key] = nil
+			end
+			return result
+		end
+		table.insert(Scripts.failures, { path = fullName(scr), reason = string.sub(reason, 1, 300) })
+		result = "-- SSI: decompile failed: " .. reason .. bytecodeComment(bytecode)
 	end
 	if key then
 		Scripts.cache[key] = result
@@ -2458,6 +3169,11 @@ function Scripts.loadDisk()
 		local ok, t = pcall(HttpService.JSONDecode, HttpService, text)
 		if ok and type(t) == "table" and t.version == 1 and type(t.scripts) == "table" then
 			Scripts.disk = t.scripts
+			if type(t.crashed) == "table" then
+				for k, path in t.crashed do
+					Guard.crashed[k] = Guard.crashed[k] or tostring(path)
+				end
+			end
 		end
 	end
 	if not Options.Decompile and next(Scripts.disk) == nil then
@@ -2466,16 +3182,26 @@ function Scripts.loadDisk()
 end
 
 function Scripts.saveDisk()
-	if not Scripts.disk or Scripts.diskNew == 0 or ENV.capture then
+	if not Scripts.disk or (Scripts.diskNew == 0 and #Guard.newlyCrashed == 0) or ENV.capture then
 		return
 	end
-	local ok, text = pcall(HttpService.JSONEncode, HttpService, { version = 1, placeId = game.PlaceId, scripts = Scripts.disk })
+	Scripts.lastDiskSave = os.clock()
+	local ok, text = pcall(HttpService.JSONEncode, HttpService, {
+		version = 1, placeId = game.PlaceId, scripts = Scripts.disk, crashed = Guard.crashed,
+	})
 	if ok then
 		ensureFolder(Options.Folder)
 		ensureFolder(Options.Folder .. "/decompile-cache")
 		pcall(X.writefile, diskCachePath(), text)
 	else
 		warnf("decompile cache not saved: " .. tostring(text))
+	end
+end
+
+-- Save the cache while decompiling too (at most every 10 s), so a crash keeps the scripts already done
+function Scripts.saveDiskSoon()
+	if os.clock() - (Scripts.lastDiskSave or 0) > 10 then
+		Scripts.saveDisk()
 	end
 end
 
@@ -2501,10 +3227,6 @@ function Scripts.prefetch(nodes)
 		threads = math.max(threads, math.min(Web.cfg.InFlight or 1, 8))
 	end
 	local started = os.clock()
-	local function progress()
-		local web = Web.mode and (" | web %d ok, %d failed"):format(Web.stats.ok, Web.stats.failed) or ""
-		return ("scripts %d / %d%s"):format(finished, #list, web)
-	end
 	local function worker()
 		while nextIndex <= #list do
 			local scr = list[nextIndex]
@@ -2519,7 +3241,7 @@ function Scripts.prefetch(nodes)
 			pcall(Scripts.source, scr)
 			finished = i
 			if i % 5 == 0 then
-				Status.set(progress())
+				progress("decompiling scripts", i, #list)
 			end
 			maybeYield()
 		end
@@ -2532,7 +3254,7 @@ function Scripts.prefetch(nodes)
 			budget += #list * 60 / math.max(1, math.min(Web.cfg.PerMinute or 60, 6000)) * 2
 		end
 		while finished < #list and os.clock() - started < budget do
-			Status.set(progress())
+			progress("decompiling scripts", finished, #list)
 			task.wait(0.2)
 		end
 	end
@@ -2710,7 +3432,7 @@ local function terrainVoxelDump(terrain, minV, maxV)
 					end
 				end
 				if scanned % 4 == 0 then
-					Status.set(("terrain voxels %d/%d chunks"):format(scanned, total))
+					progress("terrain voxel chunks", scanned, total)
 					task.wait()
 				end
 			end
@@ -2763,6 +3485,9 @@ local Tree = {
 	assets = {},
 	animIds = {},
 	animOrder = {},
+	flattened = 0, -- instances moved up by MaxDepth
+	classOverride = setmetatable({}, { __mode = "k" }), -- instance -> class to write it as (unions as parts)
+	override = setmetatable({}, { __mode = "k" }), -- instance -> { property = value } written instead of the live value
 }
 
 local function virtual(className, name, children, props, source)
@@ -2863,17 +3588,22 @@ local function liveChildren(inst)
 end
 
 -- Breadth of the walk: assigns referents and records each node's children
-local function collect(roots)
+local function collect(roots, baseDepth)
 	local queued = {}
 	local stack = {}
+	local maxDepth = math.max(2, math.floor(tonumber(Options.MaxDepth) or math.huge))
+	local depthOf, ownerOf = {}, {} -- depth in the saved tree; below MaxDepth, the ancestor that takes the children
 	for i = #roots, 1, -1 do
 		if not queued[roots[i]] then
 			queued[roots[i]] = true
+			depthOf[roots[i]] = baseDepth or 1
 			table.insert(stack, roots[i])
 		end
 	end
 	while #stack > 0 do
 		local node = table.remove(stack)
+		local depth = depthOf[node] or 1
+		depthOf[node] = nil
 		Tree.count += 1
 		Tree.ref[node] = "RBX" .. string.format("%X", Tree.count)
 		local kids = {}
@@ -2901,16 +3631,97 @@ local function collect(roots)
 			end
 		end
 		if #kids > 0 then
-			Tree.children[node] = kids
+			if depth >= maxDepth then
+				-- too deep for Studio: the children go to the ancestor at MaxDepth, in order, nothing dropped
+				local owner = ownerOf[node] or node
+				ownerOf[node] = nil
+				if owner ~= node then
+					Tree.flattened += #kids
+				end
+				local list = Tree.children[owner] or {}
+				Tree.children[owner] = list
+				for _, k in kids do
+					table.insert(list, k)
+					ownerOf[k] = owner
+				end
+			else
+				Tree.children[node] = kids
+			end
 			for i = #kids, 1, -1 do
+				depthOf[kids[i]] = depth + 1
 				table.insert(stack, kids[i])
 			end
 		end
 		if Tree.count % 2000 == 0 then
-			Status.set(("collecting: %d instances"):format(Tree.count))
+			progress("collecting", Tree.count)
 		end
 		maybeYield()
 	end
+end
+
+-- ScriptsOnly: drop every branch without a script. Roots (services, or the saved objects) stay.
+local function pruneToScripts(roots, alsoKeep)
+	local order, stack = {}, {}
+	for _, r in roots do
+		table.insert(stack, r)
+	end
+	while #stack > 0 do
+		local node = table.remove(stack)
+		table.insert(order, node)
+		local kids = Tree.children[node]
+		if kids then
+			for _, k in kids do
+				table.insert(stack, k)
+			end
+		end
+	end
+	local keep = {}
+	for _, r in roots do
+		keep[r] = true
+	end
+	for _, r in alsoKeep do
+		keep[r] = true
+	end
+	for i = #order, 1, -1 do -- children come after their parent in `order`, so walk it backwards
+		local node = order[i]
+		local isScript
+		if type(node) == "table" then
+			isScript = node.Source ~= nil
+		else
+			isScript = SCRIPT_CLASSES[classOf(node) or ""] == true
+		end
+		local kids = Tree.children[node]
+		if kids then
+			local kept = {}
+			for _, k in kids do
+				if keep[k] then
+					table.insert(kept, k)
+				end
+			end
+			Tree.children[node] = if #kept > 0 then kept else nil
+			if #kept > 0 then
+				isScript = true
+			end
+		end
+		if isScript then
+			keep[node] = true
+		end
+	end
+	local total, kept = Tree.count, 0
+	table.clear(Tree.classCounts)
+	for node in Tree.ref do
+		if keep[node] then
+			kept += 1
+			if type(node) ~= "table" then
+				local cn = classOf(node) or "?"
+				Tree.classCounts[cn] = (Tree.classCounts[cn] or 0) + 1
+			end
+		else
+			Tree.ref[node] = nil
+		end
+	end
+	Tree.count = kept
+	return kept, total
 end
 
 local function ghostSignature(inst)
@@ -3288,6 +4099,7 @@ local function readProp(inst, P, bulk, oracle)
 			return true, v
 		end
 	end
+	P.stats.missing = (P.stats.missing or 0) + 1 -- no source had a value: listed in report.json
 	return false
 end
 
@@ -3343,11 +4155,9 @@ local function instanceValues(inst, cn)
 	local isTerrain = cn == "Terrain"
 	for _, P in API.props(cn) do
 		local name = P.name
-		if name == "Source" and isScript then
-			-- read above
-		elseif isTerrain and name == "SmoothGrid" then
+		if isTerrain and name == "SmoothGrid" then
 			vals.SmoothGrid = Terrain.smoothGrid
-		else
+		elseif not (isScript and name == "Source") then -- Source was read above
 			local ok, v = readProp(inst, P, bulk, oracle)
 			if name == "AttributesSerialize" or name == "Tags" then
 				if not ok or type(v) ~= "string" or v == "" or (name == "AttributesSerialize" and v == EMPTY_ATTRIBUTES) then
@@ -3367,11 +4177,17 @@ local function instanceValues(inst, cn)
 			end
 		end
 	end
+	local ov = Tree.override[inst]
+	if ov then
+		for name, v in ov do
+			vals[name] = v
+		end
+	end
 	return vals
 end
 
 local function writeInstance(inst)
-	local cn = classOf(inst)
+	local cn = Tree.classOverride[inst] or classOf(inst)
 	if ENV.trace then
 		trace("write " .. tostring(cn) .. " " .. nameOf(inst))
 	end
@@ -3382,7 +4198,9 @@ local function writeInstance(inst)
 		return
 	end
 	emit('<Item class="' .. cn .. '" referent="' .. ref .. '"><Properties>')
+	local tRead = os.clock()
 	local vals = instanceValues(inst, cn)
+	addTime("readProperties", tRead)
 	local isScript = SCRIPT_CLASSES[cn]
 	if isScript then
 		emit('<ProtectedString name="Source">' .. cdata(anonymize(vals.Source)) .. "</ProtectedString>")
@@ -3401,7 +4219,7 @@ local function writeInstance(inst)
 	emit("</Properties>")
 end
 
-local function writeNode(node)
+local function writeNodeOpen(node)
 	WriteStats.instances += 1
 	if type(node) == "table" then
 		emit('<Item class="' .. node.ClassName .. '" referent="' .. Tree.ref[node] .. '"><Properties><string name="Name">'
@@ -3421,17 +4239,31 @@ local function writeNode(node)
 	else
 		writeInstance(node)
 	end
-	local kids = Tree.children[node]
-	if kids then
-		for _, k in kids do
-			writeNode(k)
-		end
-	end
-	emit("</Item>")
 	if WriteStats.instances % 500 == 0 then
-		Status.set(("writing %d / %d instances"):format(WriteStats.instances, Tree.count))
+		progress("writing", WriteStats.instances, Tree.count)
 	end
 	maybeYield()
+end
+
+-- Depth-first without recursion, so a very deep tree can't overflow the Luau stack
+local CLOSE_ITEM = {}
+local function writeTree(root)
+	local stack = { root }
+	while #stack > 0 do
+		local node = table.remove(stack)
+		if node == CLOSE_ITEM then
+			emit("</Item>")
+		else
+			writeNodeOpen(node)
+			table.insert(stack, CLOSE_ITEM)
+			local kids = Tree.children[node]
+			if kids then
+				for i = #kids, 1, -1 do
+					table.insert(stack, kids[i])
+				end
+			end
+		end
+	end
 end
 
 local function writeXml(roots, isModel)
@@ -3442,7 +4274,7 @@ local function writeXml(roots, isModel)
 	end
 	emit("<External>null</External><External>nil</External>")
 	for _, r in roots do
-		writeNode(r)
+		writeTree(r)
 	end
 	if #SharedStrings.order > 0 then
 		emit("<SharedStrings>")
@@ -4067,8 +4899,10 @@ do
 
 	local function chunk(name, data)
 		local ulen = #data
-		if Options.Compress and ulen > 64 then
-			local c = lz4Compress(data)
+		if Compression.compress and ulen > 64 then
+			local t = os.clock()
+			local c = Compression.compress(data)
+			addTime("compress", t)
 			if #c < ulen then
 				return name .. pack("<I4I4I4", #c, ulen, 0) .. c
 			end
@@ -4079,6 +4913,9 @@ do
 	local function nodeClass(node)
 		if type(node) == "table" then
 			return node.ClassName
+		end
+		if Tree.classOverride[node] then
+			return Tree.classOverride[node]
 		end
 		local cn = classOf(node)
 		if cn and AS_FOLDER[cn] then
@@ -4100,7 +4937,7 @@ do
 			end
 			return vals
 		end
-		if classOf(node) ~= cn then -- saved as a Folder (Player, PlayerGui, ...)
+		if classOf(node) ~= cn and not Tree.classOverride[node] then -- saved as a Folder (Player, PlayerGui, ...)
 			return { Name = nameOf(node) }
 		end
 		return instanceValues(node, cn)
@@ -4191,7 +5028,9 @@ do
 				cols[j] = table.create(n)
 			end
 			for k, node in c.nodes do
+				local tRead = os.clock()
 				local ok, vals = pcall(nodeValues, node, c.name)
+				addTime("readProperties", tRead)
 				if ok then
 					for j, P in props do
 						cols[j][k] = vals[P.name]
@@ -4205,12 +5044,14 @@ do
 				done += 1
 				WriteStats.instances += 1
 				if done % 500 == 0 then
-					Status.set(("writing %d / %d instances (%s)"):format(done, count, c.name))
+					progress("writing", done, count)
 				end
 				maybeYield()
 			end
 			for j, P in props do
+				local tEnc = os.clock()
 				local ok, data, present = pcall(encodeProp, id, P, cols[j], n, c.name, ctx)
+				addTime("encode", tEnc)
 				if ok and data then
 					table.insert(propChunks, chunk("PROP", data))
 					WriteStats.props += present
@@ -4267,7 +5108,7 @@ end
 local function recoverAnimations()
 	local stats = { candidates = #Tree.animOrder, recovered = 0, failed = 0, skipped = 0 }
 	local recovered = {}
-	if not Options.RecoverAnimations or #Tree.animOrder == 0 then
+	if not Options.RecoverAnimations or Options.ScriptsOnly or #Tree.animOrder == 0 then
 		return stats, recovered
 	end
 	local ok, provider = pcall(game.GetService, game, "KeyframeSequenceProvider")
@@ -4293,7 +5134,7 @@ local function recoverAnimations()
 			stats.failed += 1
 		end
 		if i % 10 == 0 then
-			Status.set(("animations %d/%d"):format(i, limit))
+			progress("animations", i, limit)
 		end
 	end
 	return stats, recovered
@@ -4347,20 +5188,229 @@ __INFO__
 ]==]
 ]]
 
+-- Unions keep their shape in hidden properties (or an asset). When none of them could be read, the union loads
+-- invisible in Studio; UnreadableUnions = "part" saves it as a Part of the same size and colour instead.
+local UNION_GEOMETRY = { "AssetId", "ChildData", "ChildData2", "MeshData", "MeshData2", "SolidMeshHolder" }
+local function unionReadable(inst)
+	local oracle = Oracle.values[inst]
+	for _, name in UNION_GEOMETRY do
+		local v = oracle and oracle[name]
+		if v == nil and X.gethiddenproperty and not hiddenBroken then
+			local ok, hv = pcall(X.gethiddenproperty, inst, name)
+			v = ok and hv or nil
+		end
+		if v == nil then
+			local ok, nv = pcall(index, inst, name)
+			v = ok and nv or nil
+		end
+		if type(v) == "string" and #v > 0 and v ~= "rbxassetid://0" then
+			return true
+		end
+	end
+	return false
+end
+local function checkUnions()
+	local unreadable, examples = 0, {}
+	for node in Tree.ref do
+		if type(node) ~= "table" and (isA(node, "UnionOperation") or isA(node, "IntersectOperation")) then
+			if Options.TreatUnionsAsParts then
+				Tree.classOverride[node] = "Part"
+			elseif not unionReadable(node) then
+				unreadable += 1
+				if #examples < 10 then
+					table.insert(examples, fullName(node))
+				end
+				if Options.UnreadableUnions == "part" then
+					Tree.classOverride[node] = "Part"
+				end
+			end
+		end
+		maybeYield()
+	end
+	return unreadable, examples
+end
+
+-- KillAllScripts: disabling a running LocalScript (or client Script) stops it, its threads and its connections,
+-- including code it required. The file still gets each script's own Disabled value.
+local function stopGameScripts()
+	local list, seen = {}, {}
+	local hui = X.gethui and select(2, pcall(X.gethui)) or nil
+	local own = FENV.script
+	local function add(s)
+		if typeof(s) == "Instance" and not seen[s] and not OWN[s] and s ~= own then
+			if typeof(hui) == "Instance" then
+				local okD, inHui = pcall(s.IsDescendantOf, s, hui)
+				if okD and inHui then
+					return
+				end
+			end
+			seen[s] = true
+			table.insert(list, s)
+		end
+	end
+	if X.getrunningscripts then
+		local ok, t = pcall(X.getrunningscripts)
+		if ok and type(t) == "table" then
+			for _, s in t do
+				add(s)
+			end
+		end
+	end
+	for _, svc in game:GetChildren() do
+		local cn = classOf(svc)
+		if cn ~= "CoreGui" and cn ~= "CorePackages" then
+			local ok, all = pcall(svc.GetDescendants, svc)
+			if ok then
+				for _, d in all do
+					if isA(d, "LocalScript") then
+						add(d)
+					elseif classOf(d) == "Script" then
+						local okR, rc = pcall(index, d, "RunContext")
+						if okR and rc == Enum.RunContext.Client then
+							add(d)
+						end
+					end
+				end
+			end
+		end
+	end
+	local stopped = 0
+	for _, s in list do
+		local cn = classOf(s)
+		if cn == "LocalScript" or cn == "Script" then
+			local okD, disabled = pcall(index, s, "Disabled")
+			if okD and disabled == false then
+				Tree.override[s] = { Disabled = false }
+				if pcall(function()
+					s.Disabled = true
+				end) then
+					stopped += 1
+				end
+			end
+		end
+	end
+	return stopped
+end
+
+-- What the previous save of this place was doing when it stopped. If it never finished, the game probably
+-- crashed: the next save says where, and leaves out the executor function that most likely did it (unless the
+-- option was set by hand).
+local LastRun = { enabled = false, record = nil }
+local function lastRunPath()
+	return Options.Folder .. "/last-run.json"
+end
+function LastRun.write()
+	if LastRun.enabled then
+		local ok, text = pcall(HttpService.JSONEncode, HttpService, LastRun.record)
+		if ok then
+			pcall(X.writefile, lastRunPath(), text)
+		end
+	end
+end
+function LastRun.start()
+	LastRun.enabled = X.writefile ~= nil and X.readfile ~= nil and not ENV.capture
+	if not LastRun.enabled then
+		return nil
+	end
+	ensureFolder(Options.Folder)
+	local prev
+	local text = safeReadFile(lastRunPath())
+	if text then
+		local ok, t = pcall(HttpService.JSONDecode, HttpService, text)
+		if ok and type(t) == "table" and t.placeId == game.PlaceId and t.finished == false then
+			prev = t
+		end
+	end
+	local adapted = {}
+	if prev then
+		local crashes = (tonumber(prev.crashes) or 0) + 1
+		warnf(("the last save of this place stopped during %s (%s)%s"):format(tostring(prev.phase),
+			tostring(prev.detail or "no detail"), crashes > 1 and (", " .. crashes .. " times in a row") or ""))
+		local phaseName = prev.phase
+		if (phaseName == "write" or phaseName == "terrain") and not explicitOptions.UseGetHiddenProperty
+			and X.gethiddenproperty then
+			Options.UseGetHiddenProperty = false
+			table.insert(adapted, "UseGetHiddenProperty = false")
+		end
+		if phaseName == "write" and crashes > 1 and not explicitOptions.UseGetProperties and X.getproperties then
+			Options.UseGetProperties = false
+			table.insert(adapted, "UseGetProperties = false")
+		end
+		if phaseName == "hiddenProperties" and not explicitOptions.UseSerializationService then
+			Options.UseSerializationService = false
+			table.insert(adapted, "UseSerializationService = false")
+		end
+		if phaseName == "streaming" and not explicitOptions.ForceStreaming then
+			Options.ForceStreaming = false
+			table.insert(adapted, "ForceStreaming = false")
+		end
+		if #adapted > 0 then
+			warnf("so this save runs with " .. table.concat(adapted, ", ") .. " (set the option yourself to override)")
+		elseif phaseName == "scripts" then
+			warnf("the script that was being decompiled is skipped this time (crash guard)")
+		end
+		LastRun.record = { placeId = game.PlaceId, phase = "startup", finished = false, crashes = crashes, adapted = adapted }
+	else
+		LastRun.record = { placeId = game.PlaceId, phase = "startup", finished = false, crashes = 0, adapted = adapted }
+	end
+	LastRun.write()
+	return prev
+end
+function LastRun.enter(phaseName, detail)
+	if LastRun.record then
+		LastRun.record.phase = phaseName
+		LastRun.record.detail = detail
+		LastRun.write()
+	end
+end
+function LastRun.finish()
+	if LastRun.record then
+		LastRun.record.finished = true
+		LastRun.record.crashes = 0
+		LastRun.write()
+	end
+end
+
 local function run()
 	local t0 = os.clock()
+	table.clear(Timings)
+	local phaseStart = t0
+	local function phase(name) -- time since the last phase() goes to `name`
+		phaseStart = addTime(name, phaseStart)
+	end
 	local waitStart = os.clock()
 	while not game:IsLoaded() and not Options.SkipLoadWait and os.clock() - waitStart < 30 do
 		task.wait(0.1)
 	end
+	phase("waitForGame")
 	Status.init()
-	log(("SSI %s | executor: %s | decompile=%s bytecode=%s hidden=%s getproperties=%s nil=%s appendfile=%s lz4=%s format=%s"):format(
+	log(("SSI %s | executor: %s | decompile=%s bytecode=%s hidden=%s getproperties=%s nil=%s appendfile=%s compression=%s format=%s"):format(
 		SSI_VERSION, EXECUTOR, tostring(X.decompile ~= nil), tostring(X.getscriptbytecode ~= nil),
 		tostring(X.gethiddenproperty ~= nil), tostring(X.getproperties ~= nil),
 		tostring(X.getnilinstances ~= nil or X.getinstances ~= nil), tostring(X.appendfile ~= nil),
-		lz4NativeCompress and "native" or "luau", tostring(Options.Format)))
+		Compression.name, tostring(Options.Format)))
 
-	assert(X.writefile or ENV.capture, "this executor has no writefile")
+	assert(X.writefile or ENV.capture or Options.DataCallback, "this executor has no writefile")
+	local previousRun = LastRun.start()
+	if Options.SafeMode then
+		Options.KillAllScripts = if explicitOptions.KillAllScripts then Options.KillAllScripts else true
+		Options.BoostFPS = if explicitOptions.BoostFPS then Options.BoostFPS else true
+	end
+	if Options.BoostFPS then
+		local okR, rs = pcall(game.GetService, game, "RunService")
+		-- indexed inside the pcall: a missing member errors on index, which would stop the whole save
+		if okR and pcall(function()
+			rs:Set3dRenderingEnabled(false)
+		end) then
+			Status.renderingOff = rs
+		end
+	end
+	if #unknownOptions > 0 then
+		warnf("unknown option(s), ignored: " .. table.concat(unknownOptions, ", ") .. " (the list is in docs/OPTIONS.md)")
+	end
+	if #ussiNotes > 0 then
+		log("UniversalSynSaveInstance options: " .. table.concat(ussiNotes, "; "))
+	end
 
 	Web.init()
 	if Web.mode then
@@ -4369,7 +5419,10 @@ local function run()
 	end
 
 	-- gethiddenproperty sanity check: some executors crash or return junk
-	if X.gethiddenproperty then
+	if X.gethiddenproperty and not Options.UseGetHiddenProperty then
+		hiddenBroken = true
+		log("gethiddenproperty turned off (UseGetHiddenProperty = false)")
+	elseif X.gethiddenproperty then
 		local ok, v = pcall(X.gethiddenproperty, workspace, "StreamingEnabled")
 		if not ok or type(v) ~= "boolean" then
 			hiddenBroken = true
@@ -4378,15 +5431,19 @@ local function run()
 	end
 
 	Status.set("loading API dump")
+	phase("startup")
 	API.load()
 	log("API source: " .. API.source)
+	phase("apiDump")
 
 	Oracle.init()
 	log("SerializationService hidden-property reader: " .. (Oracle.available and "available" or "unavailable"))
+	phase("startup")
 
 	local isModel = Options.Mode == "objects"
 	local streamSummary
 	if not isModel and Options.ForceStreaming then
+		LastRun.enter("streaming")
 		local ok, res = pcall(streamWholeMap)
 		streamSummary = ok and res or nil
 		if not ok then
@@ -4394,6 +5451,10 @@ local function run()
 		end
 	end
 	stopGhostCapture()
+	phase("streaming")
+	if Options.KillAllScripts then
+		log(("KillAllScripts: stopped %d game scripts (the file keeps their own Disabled values)"):format(stopGameScripts()))
+	end
 
 	-- Build roots
 	local roots = {}
@@ -4599,6 +5660,11 @@ local function run()
 		end
 	end
 	collect(roots)
+	if Options.ScriptsOnly then
+		local kept, total = pruneToScripts(roots, { savedFolder })
+		log(("ScriptsOnly: kept %d of %d instances (scripts and the instances on the way to them)"):format(kept, total))
+	end
+	phase("collect")
 
 	-- Animations (added to SSI_Saved, then walked)
 	local animStats, recovered = recoverAnimations()
@@ -4610,10 +5676,12 @@ local function run()
 		collect({ folder })
 	end
 	log(("Animations: %d candidates, %d recovered, %d failed"):format(animStats.candidates, animStats.recovered, animStats.failed))
+	phase("animations")
 
 	-- Hidden properties through the engine serializer
 	if Oracle.available then
 		Status.set("reading hidden properties (SerializationService)")
+		LastRun.enter("hiddenProperties")
 		local targets = {}
 		local wanted = {} -- ClassName -> is it one of OracleClasses (or a subclass)
 		for node in Tree.ref do
@@ -4638,8 +5706,17 @@ local function run()
 		Oracle.fetch(targets)
 		log(("SerializationService: %d instances read, %d failed"):format(Oracle.stats.instances, Oracle.stats.failed))
 	end
+	local unreadableUnions, unionExamples = checkUnions()
+	Tree.unreadableUnions = unreadableUnions
+	if unreadableUnions > 0 then
+		warnf(("%d unions had no readable geometry and will be invisible in Studio%s: %s%s"):format(unreadableUnions,
+			Options.UnreadableUnions == "part" and " (saved as Parts instead)" or " (UnreadableUnions = \"part\" saves them as Parts)",
+			table.concat(unionExamples, ", "), unreadableUnions > #unionExamples and ", ..." or ""))
+	end
+	phase("hiddenProperties")
 
 	-- Terrain
+	LastRun.enter("terrain")
 	local terrain = workspace:FindFirstChildOfClass("Terrain")
 	if terrain and Tree.ref[terrain] then
 		local cells = 0
@@ -4698,14 +5775,18 @@ local function run()
 		end
 		log(("Terrain: %d cells, saved as %s"):format(cells, Terrain.plan))
 	end
+	phase("terrain")
 
 	-- README
 	local info = {
 		ssi = SSI_VERSION, executor = EXECUTOR, placeId = game.PlaceId, placeVersion = game.PlaceVersion,
 		apiSource = API.source, serializationService = Oracle.available, terrain = Terrain.plan,
 		streaming = streamSummary, streamedOutKept = Ghosts.count,
+		unreadableUnions = Tree.unreadableUnions, movedUpByMaxDepth = Tree.flattened,
+		previousCrash = previousRun and { phase = previousRun.phase, detail = previousRun.detail,
+			adapted = LastRun.record and LastRun.record.adapted } or nil,
 	}
-	if savedFolder then
+	if savedFolder and Options.ReadMe then
 		local readme = virtual("ModuleScript", "README", nil, nil, (README:gsub("__INFO__", function()
 			return HttpService:JSONEncode(info)
 		end)))
@@ -4715,6 +5796,12 @@ local function run()
 	end
 
 	-- Scripts: decompile everything up front (progress on screen, cache on disk)
+	LastRun.enter("scripts")
+	Guard.load()
+	if #Guard.newlyCrashed > 0 then
+		warnf(("the last save crashed while decompiling %s; skipping %s from now on (RetryCrashedScripts = true retries)")
+			:format(table.concat(Guard.newlyCrashed, ", "), #Guard.newlyCrashed == 1 and "it" or "them"))
+	end
 	Scripts.loadDisk()
 	do
 		local nodes = {}
@@ -4724,6 +5811,16 @@ local function run()
 		Scripts.prefetch(nodes)
 	end
 	Scripts.saveDisk()
+	Guard.finish()
+	if Scripts.stats.fromAssets > 0 then
+		log(("Scripts: %d got their original source from %d published assets"):format(Scripts.stats.fromAssets,
+			AssetSources.loads))
+	end
+	if Scripts.stats.versionProblems >= 3 then
+		warnf(("%d scripts failed because the executor's decompiler doesn't support this game's bytecode version.%s")
+			:format(Scripts.stats.versionProblems, Web.mode and "" or " WebDecompile = true sends those to luacid.dev"))
+	end
+	phase("scripts")
 
 	-- Output file
 	local stamp = os.date("%Y-%m-%d %H-%M-%S")
@@ -4732,11 +5829,19 @@ local function run()
 	local EXT = { binary = { ".rbxl", ".rbxm" }, xml = { ".rbxlx", ".rbxmx" } }
 	local format = if string.lower(tostring(Options.Format)) == "xml" then "xml" else "binary"
 	local captured
-	local function writeOut(fmt)
+	-- How the file reaches the disk. "stream": appendfile while writing (the default when it exists);
+	-- "single": built in memory, one writefile; "pieces": built in memory, then 1 MB appendfile pieces.
+	local function writeOut(fmt, how, piece)
+		how = how or (if X.appendfile then "stream" else "single")
+		LastRun.enter("write", fmt)
+		local PIECE = piece or 1048576
 		table.clear(Out.parts)
 		Out.n, Out.bytes, Out.total, Out.started = 0, 0, 0, false
-		Out.memory = if ENV.capture or not X.appendfile then {} else nil
+		Out.memory = if ENV.capture or Options.DataCallback or how ~= "stream" or (Options.CopyToClipboard and X.setrbxclipboard)
+			then {}
+			else nil
 		Out.path = Options.Folder .. "/" .. base .. EXT[fmt][isModel and 2 or 1]
+		Out.how = if Out.memory then how else "stream"
 		WriteStats.instances, WriteStats.props = 0, 0
 		Status.set("writing " .. fmt)
 		if fmt == "binary" then
@@ -4753,14 +5858,43 @@ local function run()
 			Out.memory = nil
 			if ENV.capture then
 				ENV.capture(captured, fmt)
+			elseif Options.DataCallback then
+				local okC, errC = pcall(Options.DataCallback, captured, fmt)
+				if not okC then
+					warnf("DataCallback errored: " .. tostring(errC))
+				end
+			elseif how == "pieces" and X.appendfile then
+				X.writefile(Out.path, string.sub(captured, 1, PIECE))
+				for i = PIECE + 1, #captured, PIECE do
+					X.appendfile(Out.path, string.sub(captured, i, i + PIECE - 1))
+					maybeYield()
+				end
 			else
 				X.writefile(Out.path, captured)
 			end
+			if Options.CopyToClipboard and X.setrbxclipboard then
+				local okC = pcall(X.setrbxclipboard, captured)
+				log(okC and "Copied to the clipboard: paste it into Studio" or "setrbxclipboard failed")
+			end
 		end
 	end
+	-- Reads the file back: right length, right start and end. "Saved" with a 1 KB or 32-byte file was the most
+	-- reported saveinstance bug; this catches it. Returns true when the file is good (or can't be checked).
+	local function verify(fmt)
+		if not (Options.VerifyWrite and X.readfile) or ENV.capture or Options.DataCallback then
+			return true, nil
+		end
+		local back = safeReadFile(Out.path)
+		local size = back and #back or 0
+		local good = back ~= nil and size == Out.total and string.sub(back, -9) == "</roblox>"
+			and string.sub(back, 1, if fmt == "binary" then 8 else 7) == (if fmt == "binary" then "<roblox!" else "<roblox")
+		back = nil
+		return good, size
+	end
+	local writeProblem
 	local function fallBackToXml(why)
 		warnf(why .. ", writing XML instead")
-		if X.delfile and not ENV.capture then
+		if X.delfile and not ENV.capture and not Options.DataCallback then
 			pcall(X.delfile, Out.path)
 		end
 		format = "xml"
@@ -4772,21 +5906,72 @@ local function run()
 			error(errW, 0)
 		end
 		fallBackToXml("binary writer failed (" .. tostring(errW) .. ")")
-	elseif format == "binary" and Options.VerifyWrite and X.readfile and not ENV.capture then
-		local back = safeReadFile(Out.path)
-		if not back or #back ~= Out.total or string.sub(back, 1, 8) ~= "<roblox!" then
-			fallBackToXml(("writefile changed the binary file (%s bytes on disk, %d written)"):format(
-				back and tostring(#back) or "no", Out.total))
+	end
+	local good, onDisk = verify(format)
+	if not good then
+		-- Some executors cut off one big writefile, others mangle appendfile: try the other ways, in smaller and
+		-- smaller pieces, then XML (no NUL bytes) the same way
+		warnf(("the file on disk is %d bytes but %d were written; writing it again"):format(onDisk, Out.total))
+		local tries = {}
+		if Out.how == "stream" or not X.appendfile then
+			table.insert(tries, { "single" })
 		end
-		back = nil
+		if X.appendfile then
+			for _, size in { 1048576, 65536, 8192 } do
+				table.insert(tries, { "pieces", size })
+			end
+		end
+		local function attempt(fmt)
+			for _, t in tries do
+				local okR = pcall(writeOut, fmt, t[1], t[2])
+				if okR then
+					good, onDisk = verify(fmt)
+					if good then
+						log(("Written with %s%s"):format(t[1], t[2] and (" of " .. t[2] .. " bytes") or ""))
+						return true
+					end
+				end
+			end
+			return false
+		end
+		if not attempt(format) and format == "binary" then
+			fallBackToXml(("writefile changed the binary file (%d bytes on disk, %d written)"):format(onDisk, Out.total))
+			good, onDisk = verify(format)
+			if not good then
+				attempt(format)
+			end
+		end
+		if not good then
+			writeProblem = ("the file on disk is incomplete: %d of %d bytes. Your executor's writefile cut it off; "
+				.. "DataCallback can take the data instead"):format(onDisk, Out.total)
+			warnf(writeProblem)
+		end
 	end
 
+	phase("write")
 	local elapsed = os.clock() - t0
 	log(("Saved %d instances (%d properties) to %s, %.1f MB in %.1fs"):format(
 		WriteStats.instances, WriteStats.props, Out.path, Out.total / 1048576, elapsed))
 	log(("Scripts: %d decompiled (%d by %s), %d reused, %d from cache, %d failed, %d server-only, %d empty"):format(
 		Scripts.stats.decompiled, Scripts.stats.web, Web.mode and Web.name or "web", Scripts.stats.cached,
 		Scripts.stats.fromDisk, Scripts.stats.failed, Scripts.stats.server, Scripts.stats.empty))
+	do -- where the time went, biggest first (readProperties / encode / compress / yielding are parts of the phases)
+		local parts = {}
+		for name, secs in Timings do
+			if secs >= 0.05 then
+				table.insert(parts, { name, secs })
+			end
+		end
+		table.sort(parts, function(a, b)
+			return a[2] > b[2]
+		end)
+		for i, p in parts do
+			parts[i] = ("%s %.1fs"):format(p[1], p[2])
+		end
+		if #parts > 0 then
+			log("Time: " .. table.concat(parts, ", "))
+		end
+	end
 
 	-- Reports
 	if X.writefile and not ENV.capture then
@@ -4795,8 +5980,29 @@ local function run()
 				info = info, file = Out.path, format = format, bytes = Out.total, seconds = elapsed,
 				instances = WriteStats.instances,
 				properties = WriteStats.props, classCounts = Tree.classCounts, scripts = Scripts.stats,
-				animations = animStats, oracle = Oracle.stats, apiSource = API.source,
+				animations = animStats, oracle = Oracle.stats, apiSource = API.source, timings = Timings,
 				web = Web.mode and { service = Web.name, mode = Web.mode, requests = Web.stats, stoppedBecause = Web.disabled } or nil,
+				problems = (function()
+					-- what couldn't be saved: scripts that failed (and why), properties no source could read
+					local props = {}
+					for className, list in API.propCache do
+						for _, P in list do
+							if (P.stats.missing or 0) > 0 then
+								table.insert(props, { property = className .. "." .. P.name, instances = P.stats.missing })
+							end
+						end
+					end
+					table.sort(props, function(a, b)
+						return a.instances > b.instances
+					end)
+					local scripts = table.move(Scripts.failures, 1, math.min(#Scripts.failures, 500), 1, {})
+					return {
+						scriptsFailed = scripts, scriptsFailedTotal = #Scripts.failures,
+						propertiesUnread = table.move(props, 1, math.min(#props, 300), 1, {}),
+						crashedScriptsSkipped = Scripts.stats.crashSkipped, writeProblem = writeProblem,
+						previousCrash = info.previousCrash,
+					}
+				end)(),
 				note ="Server-only content (ServerScriptService, ServerStorage, server scripts) is never replicated to clients.",
 			}
 			local ok, enc = pcall(HttpService.JSONEncode, HttpService, report)
@@ -4845,10 +6051,15 @@ local function run()
 		log(ok and "Native copy written" or ("Native copy failed: " .. tostring(err)))
 	end
 
-	Status.set(("done: %s (%.1f MB)"):format(Out.path, Out.total / 1048576))
+	LastRun.finish()
+	if writeProblem then
+		Status.set("saved, but " .. writeProblem)
+	else
+		Status.set(("done: %s (%.1f MB)"):format(Out.path, Out.total / 1048576))
+	end
 	Status.done()
 	local result = {
-		path = Out.path,
+		path = if Options.DataCallback then nil else Out.path,
 		format = format,
 		bytes = Out.total,
 		data = captured,
@@ -4858,9 +6069,16 @@ local function run()
 		oracle = Oracle.stats,
 		terrain = Terrain.plan,
 		seconds = elapsed,
+		timings = table.clone(Timings),
+		incomplete = writeProblem, -- set when the file on disk didn't match what was written
 	}
 	if type(Options.Callback) == "function" then
 		task.spawn(Options.Callback, result)
+	end
+	if Options.ShutdownWhenDone then
+		task.delay(1, function()
+			pcall(game.Shutdown, game)
+		end)
 	end
 	return result
 end
@@ -4872,6 +6090,7 @@ if Options.TestExports then
 		Web = Web, Scripts = Scripts, looksLikeFailure = looksLikeFailure,
 		encodeAttributes = encodeAttributes, encodeMaterialColors = encodeMaterialColors,
 		encodeCollisionGroups = encodeCollisionGroups, Oracle = Oracle, API = API, SER = SER,
+		Options = Options, unknownOptions = unknownOptions, ussiNotes = ussiNotes,
 	}
 end
 
@@ -4885,6 +6104,9 @@ GENV.__SSI_RUNNING = nil
 stopGhostCapture()
 if antiIdleConn then
 	antiIdleConn:Disconnect()
+end
+if Status.renderingOff then -- BoostFPS
+	pcall(Status.renderingOff.Set3dRenderingEnabled, Status.renderingOff, true)
 end
 if not ok then
 	warnf("save failed: " .. tostring(result))

@@ -1,29 +1,35 @@
 # SSI: standalone saveinstance for Roblox
 
+[![test](https://github.com/xelasleepi/SSI/actions/workflows/test.yml/badge.svg)](https://github.com/xelasleepi/SSI/actions/workflows/test.yml)
+
 > **This project is AI-made.** [Claude](https://www.anthropic.com/claude), an AI model by Anthropic, wrote the code, the documentation and the benchmark, working in Claude Code. A person directed the work, chose what to build, and asked for proof instead of claims.
 >
 > It has been tested extensively in Roblox Studio with a simulated executor. **It has not yet been run on a live executor**, so read [Status](#status) before relying on it.
 
 SSI saves the client's view of a Roblox game to a place file you can open in Studio. The goal is to save as much as a client can possibly see. It uses executor functions when they're available and falls back to engine tricks when they're not.
 
-It replaces the discontinued `luau/UniversalSynSaveInstance` and its forks. Those depend on the deleted `luau/SomeHub` repo and no longer start.
+It began as a replacement for the UniversalSynSaveInstance (USSI) forks, which stopped starting when the `luau/SomeHub` repo they download from went away. USSI itself is maintained again, at [codeberg.org/phoriah/UniversalSynSaveInstance](https://codeberg.org/phoriah/UniversalSynSaveInstance). SSI takes USSI's scripts and option names: see [Coming from USSI](#coming-from-universalsynsaveinstance).
+
+[docs/FEEDBACK.md](docs/FEEDBACK.md) goes through the problems USSI users reported, and how SSI handles each one.
 
 ## Why this one
 
-Head-to-head against the community fork, on the same objects in the same Studio session ([full method and numbers](BENCHMARK.md)):
+Head-to-head against `verysigmapro/UniversalSynSaveInstance-With-Save-Terrain`, the fork older USSI configs load, on the same objects in the same Studio session ([full method and numbers](BENCHMARK.md)). The current USSI on Codeberg is newer than that fork: it writes zstd binary files too, and [BENCHMARK.md](BENCHMARK.md) says where it stands.
 
 | | SSI | Fork |
 |---|---|---|
 | Property values identical after a save and reload (35,160 values, hidden ones included) | **99.98%** | 95.07% |
-| Whole 66k-instance place, time | **10.6 s** | 48.2 s |
-| Whole 66k-instance place, file size | **12.4 MB** (binary) | 85.8 MB (XML) |
+| Whole 66k-instance place, time | **10.6 s** (3.3 s with zstd, since 1.3.0) | 48.2 s |
+| Whole 66k-instance place, file size | **12.4 MB** (6.2 MB with zstd) | 85.8 MB (XML) |
 | Starts as shipped | yes | no (a dependency it downloads is gone) |
 
 The fork loses union geometry, CollectionService tags, weld offsets and MeshPart physics data. SSI's only misses were six values on one empty test MeshPart, which the engine recalculates on load anyway.
 
 ## Features
 
-- **Binary `.rbxl` output** with LZ4 compression, about 9 times smaller than XML. The file is read back after writing, and SSI switches to XML automatically if the executor's `writefile` mangles binary data.
+- **Binary `.rbxl` output**, compressed with zstd through EncodingService. That's native on every client, so it's fast without any executor function. LZ4 is the fallback. On the test place the file is 19 times smaller than XML.
+- **Checks the file on disk.** Every file is read back after writing, in both formats. When it's cut off, SSI writes it again in smaller pieces, then as XML. It never reports "done" over a broken file, which was USSI's most reported bug.
+- **Crash recovery.** A script that crashed the game while being decompiled is skipped on the next save, and the decompile cache is saved while decompiling. After a crash while reading properties, the next save leaves out the executor function most likely behind it.
 - **Streaming force-load.** SSI requests the map around a grid of points so a StreamingEnabled game loads fully. Parts that stream back out during the pass are still saved where they were.
 - **Hidden properties from four sources:**
   - `getproperties` (bulk)
@@ -34,11 +40,17 @@ The fork loses union geometry, CollectionService tags, weld offsets and MeshPart
   - Each decompile has a timeout, and scripts with the same bytecode are decompiled once.
   - The bytecode is kept as base64 when decompiling fails.
   - Results are cached on disk per game, so the next save of that game skips them.
-  - An optional web fallback ([luacid.dev](https://luacid.dev/docs)) handles scripts your executor can't decompile.
+  - An optional web fallback ([luacid.dev](https://luacid.dev/docs)) handles scripts your executor can't decompile. When failures come from an outdated decompiler ("Bytecode version unhandled"), SSI says so.
+  - Scripts from published assets (models from the Creator Store, packages) get their original source, with comments. That includes server Scripts, which can't be saved any other way.
 - **Hidden scripts.** Modules and scripts that a game loads and then parents to nil or destroys, a common anti-saveinstance trick, are found through `getnilinstances`, `getinstances`, `getloadedmodules`, `getrunningscripts` and `getscripts`.
 - **Extras** under `ServerStorage.SSI_Saved`: your PlayerGui, PlayerScripts and Backpack, nil-parented instances, recovered KeyframeSequences, and a terrain rebuild module when SmoothGrid can't be read.
+- **Files Studio can open.** Trees deeper than `MaxDepth` (1,000) are moved up, not dropped; Studio can't open about 1,750 levels. Unions whose geometry couldn't be read are listed, and can be saved as Parts.
+- **`KillAllScripts` and `BoostFPS`** (both on with `SafeMode`) stop the game's scripts and 3D rendering while saving. The file keeps each script's own `Disabled` value.
 - **One network dependency:** the Roblox API dump, which SSI caches. If it can't be downloaded, SSI falls back to ReflectionService.
-- **Reports:** `report.json` (what was saved and which methods worked) and `assets.json` (every asset id, with use counts).
+- **Scripts-only saves** (`ScriptsOnly = true` or `Mode = "scripts"`): only scripts and the instances on the way to them. In the test place that's 1,254 of 66,039 instances and 2 s instead of 5.
+- **Drop-in for USSI.** USSI's snippet, call forms (`saveinstance(game, options)`, `saveinstance(workspace.Map, options)`) and option names (`noscripts`, `timeout`, `mode`, `FilePath`, ...) all work. Option names are case-insensitive, and unknown ones are reported instead of ignored.
+- **Reports:** `report.json` (what was saved, which methods worked, the seconds spent in each phase, and every script and property that couldn't be saved, with the reason) and `assets.json` (every asset id, with use counts). The status line shows a percentage and the time left.
+- **Tested on every push.** GitHub Actions runs SSI in [Lune](https://github.com/lune-org/lune) and reads every file it writes back with rbx-dom, an independent implementation of Roblox's formats ([Tests](#tests)).
 
 ## Quick start
 
@@ -57,7 +69,9 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/s
 })
 ```
 
-Or put options in `getgenv().SSI_OPTIONS` before running it, or run a local copy with `loadstring(readfile("ssi.luau"))()`.
+USSI's usual snippet (`local synsaveinstance = ...`, then `synsaveinstance(options)`) works too, through `saveinstance.luau`: see [Coming from USSI](#coming-from-universalsynsaveinstance).
+
+Or put options in `getgenv().SSI_OPTIONS` before running it, or run a local copy with `loadstring(readfile("ssi.luau"))()`. What to save can also go first: `loadstring(...)(workspace.Map, { ... })` saves one model.
 
 A small status label on screen shows progress. The console prints which executor functions were found and what each step managed.
 
@@ -65,7 +79,10 @@ A small status label on screen shows progress. The console prints which executor
 
 ```lua
 -- Save one model instead of the whole game
-loadstring(game:HttpGet(URL))({ Mode = "objects", Objects = { workspace.SomeModel } })
+loadstring(game:HttpGet(URL))(workspace.SomeModel)
+
+-- Only the scripts (and the instances on the way to them)
+loadstring(game:HttpGet(URL))({ ScriptsOnly = true })
 
 -- XML instead of binary (for tools that only read .rbxlx)
 loadstring(game:HttpGet(URL))({ Format = "xml" })
@@ -81,6 +98,18 @@ loadstring(game:HttpGet(URL))({ Callback = function(result) print(result.path, r
 ```
 
 Every option is listed in **[docs/OPTIONS.md](docs/OPTIONS.md)**.
+
+### Coming from UniversalSynSaveInstance
+
+Keep your snippet and change the repo URL. `saveinstance.luau` takes the same arguments and option names:
+
+```lua
+local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/", SSI = "saveinstance" }
+local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
+synsaveinstance({ timeout = 15, SaveBytecode = true })
+```
+
+[The option table](docs/OPTIONS.md#coming-from-universalsynsaveinstance) shows what each USSI option becomes. A few have no effect because SSI handles those cases itself. One difference in defaults: SSI saves nil instances and default property values unless told not to.
 
 ## Output
 
@@ -124,6 +153,28 @@ No client-side tool can get around these:
 - **Decompiled source is a reconstruction.** Local variable names and comments are gone.
 - **Private assets** (meshes, images, sounds, animations) load only for accounts that can access them. The save keeps their ids.
 
+## Tests
+
+`lune run tests/run.lune.luau` runs SSI outside Roblox. It loads `ssi.luau` in [Lune](https://github.com/lune-org/lune) against rbx-dom instances, saves a set of 44 instances that covers every common value type, and reads each file back with rbx-dom.
+
+**What the 29 tests cover:**
+
+- **Round trips:** model and place, as binary with zstd, binary with LZ4, and XML. Every property is compared: 1,630 values in the model, 1,674 in the place.
+- **Codecs:** md5, base64 and LZ4.
+- **Options:** the call forms, USSI option names and aliases, and unknown-option warnings.
+- **`saveinstance.luau`:** the USSI snippet, run as written.
+- **Bad executors:** a `writefile` that cuts files off, one that stops at NUL bytes, and one that can't be worked around.
+- **Crash recovery:** the next save after a decompiler crash and after a property-read crash, each started from the "disk" as it was at the crash.
+- **Features:**
+  - published-asset sources, server Scripts included
+  - `MaxDepth`, and a 6,000-deep XML tree
+  - unreadable unions
+  - `KillAllScripts`, and `SafeMode` on a client where rendering can't be turned off
+  - `ScriptsOnly`, the ignore lists, `DataCallback`, `SourceCache`, `CopyToClipboard`
+  - `report.json`'s problem list
+
+They run on every push in GitHub Actions, after selene lints the code. `tests/options.studio.luau` runs the same option checks inside Studio.
+
 ## Status
 
 **Checked in Roblox Studio with a simulated executor:**
@@ -155,6 +206,7 @@ Using an executor breaks Roblox's Terms of Use and can get your account banned. 
 ## More documentation
 
 - [docs/OPTIONS.md](docs/OPTIONS.md): every option
+- [docs/FEEDBACK.md](docs/FEEDBACK.md): the problems USSI users reported, and what SSI does about each
 - [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md): the save pipeline, how properties are read, the binary writer, streaming, the decompile pipeline
 - [BENCHMARK.md](BENCHMARK.md): the comparison with the community fork, and how to reproduce it
 

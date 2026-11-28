@@ -1,0 +1,7 @@
+# Globals that executors and the Roblox client add on top of selene's roblox standard library
+base: roblox
+globals:
+  getgenv:
+    args: []
+  version:
+    args: []

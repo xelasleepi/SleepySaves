@@ -2,12 +2,27 @@
 
 Pass options as a table: `loadstring(...)({ ... })`, or set `getgenv().SSI_OPTIONS` (or `_G.SSI_OPTIONS`) before running. Anything you leave out keeps its default. The defaults live in the `DEFAULTS` table at the top of `ssi.luau`.
 
+Option names are case-insensitive (`decompile = false` works). A name SSI doesn't know is reported in the console, so typos don't pass silently.
+
+What to save can also go first, the way USSI and Synapse took it:
+
+```lua
+local ssi = loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/ssi.luau"))
+ssi({ ... })                        -- the whole game
+ssi(game, { ... })                  -- the whole game
+ssi(workspace.Map, { ... })         -- one instance, as a model
+ssi({ workspace.A, workspace.B })   -- several instances, as one model
+```
+
+Each call runs one complete save, so the same `ssi` can be called again later. To keep the USSI snippet as it is, use [`saveinstance.luau`](#coming-from-universalsynsaveinstance).
+
 ## What to save
 
 | Option | Default | Description |
 |---|---|---|
-| `Mode` | `"place"` | `"place"` saves the whole game as a place. `"objects"` saves only `Objects` as a model (`.rbxm`, or `.rbxmx` with XML). |
+| `Mode` | `"place"` | `"place"` saves the whole game as a place. `"objects"` saves only `Objects` as a model (`.rbxm`, or `.rbxmx` with XML). `"scripts"` is `"place"` with `ScriptsOnly`. USSI's `"full"` and `"optimized"` mean `"place"`, and `"invalidmode"` saves `ExtraInstances` as a model. |
 | `Objects` | `nil` | `{ Instance }` to save in objects mode. |
+| `ScriptsOnly` | `false` | Keep only scripts and the instances on the way to them. Branches without a script are dropped, and so are non-script children of scripts. The instances that are kept still have all their properties. Much faster and smaller when you only want the code. |
 | `SavePlayerCharacters` | `false` | Keep other players' characters in Workspace. |
 | `SaveLocalCharacter` | `false` | Keep your own character in Workspace. |
 | `SaveLocalPlayer` | `true` | Copy your PlayerGui, PlayerScripts, Backpack and StarterGear into `SSI_Saved`. Their live state often differs from the Starter copies. |
@@ -19,8 +34,11 @@ Pass options as a table: `loadstring(...)({ ... })`, or set `getgenv().SSI_OPTIO
 | `IgnoreDefaultProperties` | `false` | `true` leaves out values equal to a fresh `Instance.new` of the class. That matters for XML size; with binary the saving is small. |
 | `IgnoreList` | `{}` | Instances, class names or whole services to leave out, with their descendants. Example: `{ workspace.Map, "Sound", game.Lighting }`. |
 | `IgnoreProperties` | `{}` | Properties never written: `"Transparency"` (every class) or `"Part.Color"` (one class). |
+| `MaxDepth` | `1000` | Instances nested deeper than this move up under their ancestor at that depth. Nothing is dropped; only the nesting changes. Studio can't open files nested about 1,750 levels deep, and some games build towers like that to break saveinstances. `math.huge` turns it off. |
 | `ExtraInstances` | `{}` | More instances to save in place mode, under `SSI_Saved/Extra`. Example: something in CoreGui or a nil instance you hold a reference to. |
-| `Anonymous` | `false` | Replace your Name and DisplayName with `Player`, and your UserId with `1`, in saved strings and scripts. |
+| `Anonymous` | `false` | Replace your Name and DisplayName with `Player`, and your UserId with `1`, in saved strings and scripts. A table such as `{ Name = "Builder", UserId = 2 }` picks the replacements. |
+
+`IgnoreList`, `DecompileIgnore`, `IgnoreProperties` and `ExtraInstances` also accept a dictionary, the way USSI takes them: `{ Sound = true, [workspace.Map] = true }`.
 
 ## Scripts
 
@@ -32,6 +50,13 @@ Pass options as a table: `loadstring(...)({ ... })`, or set `getgenv().SSI_OPTIO
 | `DecompileIgnore` | `{}` | Instances or class names whose scripts aren't decompiled (they get a short comment instead). |
 | `DecompileCache` | `true` | Keep decompiled scripts in `SSI/decompile-cache/<placeId>.json` and reuse them. The key is `getscripthash`, or md5 of the bytecode. |
 | `DecompileThreads` | `1` | How many executor `decompile` calls may run at once. Only helps when your executor's `decompile` yields, for example when it calls a server. |
+| `CrashGuard` | `true` | Note each script in a small file before decompiling it. A script still noted at the next start crashed the game. It's skipped from then on, or sent to the web decompiler when that's on, and it's remembered in the decompile cache. |
+| `RetryCrashedScripts` | `false` | Decompile scripts that crashed an earlier save again. |
+| `RecoverScriptsFromAssets` | `true` | A model inserted from a published asset keeps the asset's id in `SourceAssetId`. SSI loads that asset (`InsertService:LoadLocalAsset`, else `game:GetObjects`) to get its scripts as published, with comments and original names. That works for server Scripts too, which otherwise can't be saved. With `true`, it's used for server Scripts and for scripts the decompiler fails on. With `"prefer"`, it's used for every script it covers. Changes the game made after publishing aren't in it, and the script says so in its first line. |
+| `MaxAssetLoads` | `100` | Most assets loaded for that. |
+| `AssetBudgetSeconds` | `60` | Time limit for loading them. |
+| `SourceCache` | `nil` | `{ [script] = source }`: sources you already have, used as they are. |
+| `BytecodeTimeout` | `3` | Seconds a `getscriptbytecode` call may take before the script is treated as having no bytecode. |
 | `WebDecompile` | `false` | `true` (or `"fallback"`): scripts the executor can't decompile go to the web decompiler. That covers an error, a timeout, "failed" text, or empty output for real bytecode. `"prefer"`: every script goes to the web first, and the executor is the backup. **This sends the game's client bytecode to a third-party service.** |
 | `WebDecompiler` | `"luacid"` | Which service. See below. |
 | `WebDecompilerKey` | `nil` | API key for luacid.dev, for higher limits. |
@@ -69,9 +94,12 @@ On every service, SSI:
 | Option | Default | Description |
 |---|---|---|
 | `UseGetProperties` | `true` | Use `getproperties(instance)` bulk reads when the executor has it (Volt). |
+| `UseGetHiddenProperty` | `true` | `false` never calls `gethiddenproperty`. Turn it off if it crashes your executor. The engine serializer and the fallbacks still run. After a save that crashed while reading properties, the next save turns it off by itself, unless you set it. |
 | `UseSerializationService` | `true` | Use the engine serializer for properties scripts can't read. |
 | `OracleClasses` | unions, MeshParts, Terrain, wraps, curves, AnimationClips, styles, Path2D, AnimationRigData, FaceControls, MaterialVariants, TerrainDetail, WeldConstraints, SurfaceAppearances, Humanoids, Decals, WrapTargets | Classes (and their subclasses) sent through the engine serializer. |
 | `OracleBatch` | `64` | Instances per serializer call. |
+| `UnreadableUnions` | `"keep"` | A union whose geometry couldn't be read loads invisible in Studio. Such unions are listed either way. With `"part"`, they're saved as Parts of the same size, position and color, so at least something is there. |
+| `TreatUnionsAsParts` | `false` | Save every union and intersection as a Part (USSI's option). |
 | `TerrainVoxelFallback` | `true` | When SmoothGrid can't be read, read the voxels with `ReadVoxels` and save them, plus a module that rebuilds the terrain in Studio. |
 | `TerrainBounds` | `nil` | `{ Min = Vector3, Max = Vector3 }` in studs for that voxel scan. The default is the bounds of loaded parts plus `TerrainScanPadding`. |
 | `TerrainScanPadding` | `512` | Studs added around the parts' bounds. |
@@ -112,7 +140,9 @@ These only matter when `Workspace.StreamingEnabled` is on.
 | Option | Default | Description |
 |---|---|---|
 | `Format` | `"binary"` | `"binary"` (`.rbxl` / `.rbxm`) or `"xml"` (`.rbxlx` / `.rbxmx`). |
-| `Compress` | `true` | LZ4-compress binary chunks. |
+| `Compress` | `true` | Compress binary chunks. `true` uses zstd through `EncodingService`, which is native on every client, and falls back to LZ4 when that isn't available. You can also pass `"zstd"`, `"lz4"` or `false`. On the 66k-instance test place, zstd took 3.3 s and made a 6.2 MB file. Luau LZ4 took 5.0 s for 12.3 MB. |
+| `CompressionLevel` | `6` | zstd level, from 1 (fastest) to 22 (smallest). On the test place: level 1 was 7.7 MB in 0.12 s of compressing, 6 was 6.2 MB in 0.34 s, 9 was 5.9 MB in 0.49 s, and 15 was 5.5 MB in 2.65 s. |
+| `UseEncodingService` | `true` | Use EncodingService for zstd, base64 and md5. Each is checked with a known answer first. |
 | `VerifyWrite` | `true` | Read the binary file back and check it. If the executor mangled it, delete it and write XML instead. |
 | `Folder` | `"SSI"` | The output folder in the executor's workspace. |
 | `FileName` | `nil` | The default is `<place name> [<placeId>] <date>`. |
@@ -122,8 +152,15 @@ These only matter when `Workspace.StreamingEnabled` is on.
 | `NativeCopy` | `true` | Also run the executor's own `saveplace` into `... native.rbxl` (Volt only). It roughly doubles the time spent decompiling. |
 | `ShowStatus` | `true` | Show the progress label. |
 | `AntiIdle` | `true` | Prevent the 20-minute idle kick during long saves. |
-| `SafeMode` | `false` | Kick yourself after the streaming pass. Everything already loaded stays in memory, nothing streams out, and the server can't react during the save. |
+| `SafeMode` | `false` | Kick yourself after the streaming pass. Everything already loaded stays in memory, nothing streams out, and the server can't react during the save. It also turns on `KillAllScripts` and `BoostFPS`, unless you set those. |
+| `KillAllScripts` | `false` | Before saving, disable the game's running LocalScripts and client Scripts. Disabling a script stops its threads and connections, including the modules it required, so anti-save code can't change things mid-save. The file still gets each script's own `Disabled` value. The game may stop responding afterwards; that's expected. |
+| `BoostFPS` | `false` | Turn 3D rendering off while saving, then back on. Less time goes to rendering, so the save is faster. |
 | `Callback` | `nil` | `function(result)`, called when the save is done. See below. |
+| `DataCallback` | `nil` | `function(data, format)`: gets the file contents, and no place file is written. `format` is `"binary"` or `"xml"`. Reports and the decompile cache are still written. |
+| `ReadMe` | `true` | Put a `README` ModuleScript with notes and the run info in `SSI_Saved`. |
+| `ShutdownWhenDone` | `false` | Close the game a second after a successful save. |
+| `CopyToClipboard` | `false` | Also put the file on the clipboard with `setrbxclipboard`, so you can paste it straight into Studio. Use it for small saves. |
+| `OnProgress` | `nil` | `function(stage, done, total)`, called with the same progress the status line shows. |
 | `ApiDumpURLs` | the Roblox-Client-Tracker Full-API-Dump, then API-Dump | Where the API dump comes from, in order. It's cached as `SSI/api-dump-<version>.json`. |
 
 ### Callback result
@@ -139,14 +176,92 @@ These only matter when `Workspace.StreamingEnabled` is on.
 	oracle = { instances, failed, batches },
 	terrain = "smoothgrid" | "voxels" | "voxels (partial)" | "none",
 	seconds = 10.6,
+	timings = { apiDump = 0.05, collect = 0.3, hiddenProperties = 1.2, scripts = 0.3, write = 3.7, ... },
 	data = nil,          -- the file contents, only when there's no appendfile (or in tests)
 }
 ```
+
+`path` is `nil` with `DataCallback`. `incomplete` is set to a message when the file on disk still didn't match what was written after every retry. `scripts` also counts `fromAssets` (original sources recovered), `crashSkipped` and `versionProblems` (scripts the decompiler couldn't handle because of the bytecode version).
+
+`timings` gives the seconds spent in each phase: `waitForGame`, `startup`, `apiDump`, `streaming`, `collect`, `animations`, `hiddenProperties`, `terrain`, `scripts` and `write`. It also has four parts measured inside those phases:
+
+- `readProperties`
+- `encode`
+- `compress`
+- `yielding`: time given back to the game so it doesn't freeze
+
+The console prints the same numbers as `Time: ...` at the end, and `report.json` has them too.
+
+## Coming from UniversalSynSaveInstance
+
+`saveinstance.luau` takes USSI's snippet as it is. Only the repo URL changes:
+
+```lua
+local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/", SSI = "saveinstance" }
+local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
+synsaveinstance({ timeout = 15, SaveBytecode = true })
+-- also synsaveinstance(game, options), synsaveinstance(workspace.Map, options), synsaveinstance({ a, b }, options)
+```
+
+USSI's option names work with `ssi.luau` too.
+
+Two names exist in both tools with different meanings: `IgnoreNotArchivable` and `Callback`. They follow USSI's meaning in two cases: when you go through `saveinstance.luau`, or when the table contains any USSI-only name (`noscripts`, `timeout`, `FilePath`, `mode = "full"`, ...). SSI's own `Mode` values (`"place"`, `"objects"`, `"scripts"`) don't count. Otherwise SSI's meaning applies.
+
+| USSI option | In SSI |
+|---|---|
+| `mode = "full"` / `"optimized"` | `Mode = "place"` |
+| `mode = "scripts"` | `ScriptsOnly = true`. USSI keeps the whole tree around each script; SSI keeps only the path to it. |
+| `mode = "invalidmode"` (or any other) | `Mode = "objects"` with `ExtraInstances` (and `Object`) as the objects |
+| `Object` | the instance to save. `game` means the whole place. |
+| `noscripts` | `Decompile = not noscripts` |
+| `timeout` | `DecompileTimeout`; `-1` means no limit |
+| `DecompileJobless` | `Decompile = false`. Sources already in the decompile cache are still used. |
+| `FilePath` | `FileName` |
+| `Callback` (USSI meaning) | `DataCallback`: the file contents, and no file is written |
+| `IgnoreNotArchivable` (USSI meaning), `IgnoreArchivable` | the opposite of SSI's `IgnoreNotArchivable`: `true` saves `Archivable = false` instances |
+| `IgnoreDefaultProps` | `IgnoreDefaultProperties` |
+| `RemovePlayerCharacters` | `SavePlayerCharacters = not RemovePlayerCharacters` |
+| `IsolateLocalPlayer = true` | `SaveLocalPlayer = true` (already the default) |
+| `IsolateLocalPlayerCharacter` | `SaveLocalCharacter` |
+| `IgnoreSpecialProperties` | `UseGetHiddenProperty = not IgnoreSpecialProperties` |
+| `IgnoreDefaultPlayerScripts` | `SkipRobloxDefaults` |
+| `Binary` (Synapse) | `Format = "binary"` or `"xml"` |
+| `CompressionMode`, `Compression` | `Compress` |
+| `DisableCompression = true` | `Compress = false` |
+| `Blacklist`, `ClassIgnoreList`, `IgnoreClasses`, `IgnoreInstances`, `InstanceIgnoreList`, `InstancesBlacklist` | `IgnoreList` |
+| `DecompileScripts`, `Decompiler`, `ScriptDecompile`, `UseDecompiler`, `SaveScripts` | `Decompile` |
+| `NoDecompile`, `SkipScripts`, `NullifyScripts` | `Decompile = false` |
+| `DecompilerTimeout` | `DecompileTimeout` |
+| `EmbedBytecode` | `SaveBytecode` |
+| `IgnoreProperty` | `IgnoreProperties` |
+| `SaveNil`, `SaveNilInstances` | `NilInstances` |
+| `ShowProgress`, `Progress`, `Status`, `StatusText` | `ShowStatus` |
+| `SaveCharacters` | `SavePlayerCharacters` |
+| `Path` | `FileName` |
+| `XML`, `NoXML`, `SaveAsBinary` | `Format` |
+| `Model`, `SaveModel`, `Root` | `Object` |
+| `Clipboard` | `CopyToClipboard` |
+| `AnonymousMode` | `Anonymous` |
+| `RiskyServicesDisabled = { Encoding = true }` | `UseEncodingService = false` |
+| `SaveBytecode`, `DecompileIgnore`, `IgnoreList`, `IgnoreProperties`, `ExtraInstances`, `NilInstances`, `IgnoreDefaultProperties`, `ShowStatus`, `SafeMode`, `AntiIdle`, `Anonymous`, `ReadMe`, `ShutdownWhenDone`, `KillAllScripts`, `BoostFPS`, `MaxDepth`, `TreatUnionsAsParts`, `SourceCache`, `BytecodeTimeout`, `CopyToClipboard`, `RecoverScriptsFromAssets`, `CompressionLevel` | same name, same meaning |
+
+Some USSI names are accepted but change nothing. Either SSI already does the job on its own, or the option doesn't apply:
+
+- `scriptcache`, `SaveCacheInterval`, `AlternativeWritefile`
+- `SaveNotCreatable`, `NotCreatableFixes`, `NilInstancesFixes`
+- `IsolatePlayers`, `SavePlayers`, `IsolateStarterPlayer`, `RemovePlayers`
+- `IgnoreSharedStrings`, `SharedStringOverwrite`
+- `IgnorePropertiesOfNotScriptsOnScriptsMode`, `IsModel`, `decomptype`, `__DEBUG_MODE`, `Debug`, `Verbose`
+- `AvoidFileOverwrite`, `Overwrite` (SSI's file names include the date and time)
+
+The console lists the ones you passed, with the reason for each.
+
+One difference in defaults: USSI leaves out nil instances and default property values unless you ask for them. SSI saves both, because its goal is to save as much as possible.
 
 ## Testing
 
 | Option | Description |
 |---|---|
-| `Env` | A table whose functions replace executor globals (`writefile`, `decompile`, `request`, ...). `Env.capture = function(data, format)` takes the output instead of writing a file. A key set to `false` hides that function. |
+| `Env` | A table whose functions replace executor globals (`writefile`, `decompile`, `request`, ...). `Env.capture = function(data, format)` takes the output instead of writing a file. `Env.trace = function(line)` gets every log line and warning. `Env.noEncodingService = true` acts as if EncodingService weren't there. A key set to `false` hides that function. |
 | `TestExports` | Return the internal modules (`Binary`, `Oracle`, `Scripts`, `Web`, codecs) instead of saving. |
 | `SkipLoadWait` | Don't wait (up to 30 s) for `game:IsLoaded()`. |

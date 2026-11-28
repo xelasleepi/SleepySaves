@@ -1757,12 +1757,50 @@ local function safeReadFile(path)
 end
 
 local function ensureFolder(path)
-	if X.makefolder then
-		local exists = X.isfolder and select(2, pcall(X.isfolder, path))
+	if not X.makefolder then
+		return
+	end
+	local sofar = ""
+	for part in string.gmatch(path, "[^/\\]+") do -- each level, for executors whose makefolder makes only one
+		sofar = if sofar == "" then part else sofar .. "/" .. part
+		local exists = X.isfolder and select(2, pcall(X.isfolder, sofar))
 		if exists ~= true then
-			pcall(X.makefolder, path)
+			pcall(X.makefolder, sofar)
 		end
 	end
+end
+
+-- Where SSI's files go, inside the executor's workspace folder (writefile paths are relative to it on every
+-- executor): Options.Folder when this executor can make it and write into it, else the workspace folder itself.
+-- Without that, an executor with no makefolder, or a writefile that can't create folders, would lose the save.
+-- Decided once, on first use, by writing a small test file.
+local folderChoice
+local function outFolder()
+	if folderChoice ~= nil then
+		return folderChoice
+	end
+	local folder = string.gsub(tostring(Options.Folder or ""), "[/\\]+$", "")
+	folderChoice = folder
+	if folder == "" or not X.writefile or ENV.capture then
+		return folder
+	end
+	ensureFolder(folder)
+	local probe = folder .. "/ssi-write-test.txt"
+	local wrote = pcall(X.writefile, probe, "ok")
+	if wrote and (not X.readfile or safeReadFile(probe) == "ok") then
+		if X.delfile then
+			pcall(X.delfile, probe)
+		end
+	else
+		folderChoice = ""
+		warnf(("can't write into the %q folder on this executor, so files go straight into its workspace folder")
+			:format(folder))
+	end
+	return folderChoice
+end
+local function inFolder(name)
+	local folder = outFolder()
+	return if folder == "" then name else folder .. "/" .. name
 end
 
 local function decodeDump(text)
@@ -1805,7 +1843,7 @@ end
 
 function API.load()
 	local okV, ver = pcall(version)
-	local cacheName = Options.Folder .. "/api-dump-" .. (okV and tostring(ver) or "unknown") .. ".json"
+	local cacheName = inFolder("api-dump-" .. (okV and tostring(ver) or "unknown") .. ".json")
 	local cached = safeReadFile(cacheName)
 	local classes = cached and decodeDump(cached)
 	if classes then
@@ -1821,7 +1859,7 @@ function API.load()
 			if classes then
 				API.source = url
 				if X.writefile then
-					ensureFolder(Options.Folder)
+					ensureFolder(outFolder())
 					pcall(X.writefile, cacheName, text)
 				end
 				break
@@ -2760,15 +2798,15 @@ local nativeBusy = 0
 -- from then on (and remembered in the decompile cache), or sent to the web decompiler when that's on.
 local Guard = { active = {}, crashed = {}, newlyCrashed = {}, enabled = false }
 local function guardPath()
-	return Options.Folder .. "/decompile-cache/" .. tostring(game.PlaceId) .. ".inflight.json"
+	return inFolder("decompile-cache/" .. tostring(game.PlaceId) .. ".inflight.json")
 end
 function Guard.load()
 	Guard.enabled = Options.CrashGuard and X.writefile ~= nil and X.readfile ~= nil and not ENV.capture
 	if not Guard.enabled then
 		return
 	end
-	ensureFolder(Options.Folder)
-	ensureFolder(Options.Folder .. "/decompile-cache")
+	ensureFolder(outFolder())
+	ensureFolder(inFolder("decompile-cache"))
 	local text = safeReadFile(guardPath())
 	if text and #text > 2 then
 		local ok, t = pcall(HttpService.JSONDecode, HttpService, text)
@@ -3155,7 +3193,7 @@ function Scripts.source(scr)
 end
 
 local function diskCachePath()
-	return Options.Folder .. "/decompile-cache/" .. tostring(game.PlaceId) .. ".json"
+	return inFolder("decompile-cache/" .. tostring(game.PlaceId) .. ".json")
 end
 
 function Scripts.loadDisk()
@@ -3190,8 +3228,8 @@ function Scripts.saveDisk()
 		version = 1, placeId = game.PlaceId, scripts = Scripts.disk, crashed = Guard.crashed,
 	})
 	if ok then
-		ensureFolder(Options.Folder)
-		ensureFolder(Options.Folder .. "/decompile-cache")
+		ensureFolder(outFolder())
+		ensureFolder(inFolder("decompile-cache"))
 		pcall(X.writefile, diskCachePath(), text)
 	else
 		warnf("decompile cache not saved: " .. tostring(text))
@@ -5297,7 +5335,7 @@ end
 -- option was set by hand).
 local LastRun = { enabled = false, record = nil }
 local function lastRunPath()
-	return Options.Folder .. "/last-run.json"
+	return inFolder("last-run.json")
 end
 function LastRun.write()
 	if LastRun.enabled then
@@ -5312,7 +5350,7 @@ function LastRun.start()
 	if not LastRun.enabled then
 		return nil
 	end
-	ensureFolder(Options.Folder)
+	ensureFolder(outFolder())
 	local prev
 	local text = safeReadFile(lastRunPath())
 	if text then
@@ -5427,6 +5465,25 @@ local function run()
 		if not ok or type(v) ~= "boolean" then
 			hiddenBroken = true
 			warnf("gethiddenproperty looks broken here, using fallbacks instead")
+		end
+	end
+	-- getproperties check: other executors have a function with this name that returns another shape (a list of
+	-- names, or every value as a string). Only a name-to-value table with real values is used.
+	if X.getproperties and Options.UseGetProperties then
+		local good = false
+		local okP, probe = pcall(Instance.new, "Part")
+		if okP then
+			probe.Name = "SSI_probe"
+			probe.Anchored = true
+			probe.Size = Vector3.new(3, 5, 7)
+			local ok, t = pcall(X.getproperties, probe)
+			good = ok and type(t) == "table" and t[1] == nil and (t.Name == nil or t.Name == "SSI_probe")
+				and (t.Anchored == nil or t.Anchored == true) and (t.Size == nil or t.Size == probe.Size)
+			probe:Destroy()
+		end
+		if not good then
+			X.getproperties = nil
+			warnf("getproperties returns something SSI doesn't understand on this executor, so it isn't used")
 		end
 	end
 
@@ -5825,7 +5882,7 @@ local function run()
 	-- Output file
 	local stamp = os.date("%Y-%m-%d %H-%M-%S")
 	local base = Options.FileName or (sanitize(placeName()) .. " [" .. game.PlaceId .. "] " .. stamp)
-	ensureFolder(Options.Folder)
+	ensureFolder(outFolder())
 	local EXT = { binary = { ".rbxl", ".rbxm" }, xml = { ".rbxlx", ".rbxmx" } }
 	local format = if string.lower(tostring(Options.Format)) == "xml" then "xml" else "binary"
 	local captured
@@ -5840,7 +5897,7 @@ local function run()
 		Out.memory = if ENV.capture or Options.DataCallback or how ~= "stream" or (Options.CopyToClipboard and X.setrbxclipboard)
 			then {}
 			else nil
-		Out.path = Options.Folder .. "/" .. base .. EXT[fmt][isModel and 2 or 1]
+		Out.path = inFolder(base .. EXT[fmt][isModel and 2 or 1])
 		Out.how = if Out.memory then how else "stream"
 		WriteStats.instances, WriteStats.props = 0, 0
 		Status.set("writing " .. fmt)
@@ -6007,7 +6064,7 @@ local function run()
 			}
 			local ok, enc = pcall(HttpService.JSONEncode, HttpService, report)
 			if ok then
-				pcall(X.writefile, Options.Folder .. "/" .. base .. " report.json", enc)
+				pcall(X.writefile, inFolder(base .. " report.json"), enc)
 			end
 		end
 		if Options.WriteAssetManifest then
@@ -6025,7 +6082,7 @@ local function run()
 			end)
 			local ok, enc = pcall(HttpService.JSONEncode, HttpService, { placeId = game.PlaceId, assets = list })
 			if ok then
-				pcall(X.writefile, Options.Folder .. "/" .. base .. " assets.json", enc)
+				pcall(X.writefile, inFolder(base .. " assets.json"), enc)
 			end
 		end
 	end
@@ -6040,7 +6097,7 @@ local function run()
 					o[k] = v
 				end)
 			end
-			set("FilePath", Options.Folder .. "/" .. base .. " native.rbxl")
+			set("FilePath", inFolder(base .. " native.rbxl"))
 			set("SaveNilInstances", Options.NilInstances)
 			set("SaveNonCreatable", true)
 			set("IgnoreArchivable", not Options.IgnoreNotArchivable)

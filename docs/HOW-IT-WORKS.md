@@ -17,7 +17,8 @@ All of SSI is one file, `ssi.luau` (about 6,000 lines, no runtime dependencies b
    The record is updated as each phase starts.
 3. **Wait for the game.** SSI waits up to 30 s for `game:IsLoaded()`, then shows the status label and logs which executor functions it found.
 4. **Find executor functions.** Each function is looked up under its common names (`getgenv()` first, then the global environment), so the same file runs on different executors.
-5. **Test `gethiddenproperty`.** It has to return a boolean for `workspace.StreamingEnabled`. Some executors crash or return junk; on those it isn't used.
+5. **Test `gethiddenproperty` and `getproperties`.** `gethiddenproperty` has to return a boolean for `workspace.StreamingEnabled`. Some executors crash or return junk; on those it isn't used. `getproperties` has to return a name-to-value table with the right values for a test Part. Other executors have a function with that name that returns a list of names, or every value as a string; on those it isn't used either.
+   The output folder is checked the first time a file is written. SSI makes `SSI/` (each level of a nested `Folder`) and writes a small test file into it. When that fails, every file goes straight into the executor's workspace folder, so an executor without `makefolder` still gets the save.
 6. **Pick fast versions where possible.** Each fast version is used only after it passes a known-answer test.
    - **EncodingService** is part of the engine, so every client has it. It gives SSI native zstd (`CompressBuffer`), base64 and md5 (`ComputeBufferHash`). The zstd check compresses a probe and requires it to decompress back to the same bytes.
    - **The executor's own functions** still come first where they exist: `base64encode`, `crypt.hash` (md5) and `lz4compress`.

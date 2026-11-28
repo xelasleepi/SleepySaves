@@ -93,7 +93,7 @@ On every service, SSI:
 
 | Option | Default | Description |
 |---|---|---|
-| `UseGetProperties` | `true` | Use `getproperties(instance)` bulk reads when the executor has it (Volt). |
+| `UseGetProperties` | `true` | Use `getproperties(instance)` bulk reads when the executor has it (Volt). It's checked on a test Part first: other executors have a function with that name that returns another shape, and then it isn't used. |
 | `UseGetHiddenProperty` | `true` | `false` never calls `gethiddenproperty`. Turn it off if it crashes your executor. The engine serializer and the fallbacks still run. After a save that crashed while reading properties, the next save turns it off by itself, unless you set it. |
 | `UseSerializationService` | `true` | Use the engine serializer for properties scripts can't read. |
 | `OracleClasses` | unions, MeshParts, Terrain, wraps, curves, AnimationClips, styles, Path2D, AnimationRigData, FaceControls, MaterialVariants, TerrainDetail, WeldConstraints, SurfaceAppearances, Humanoids, Decals, WrapTargets | Classes (and their subclasses) sent through the engine serializer. |
@@ -144,7 +144,7 @@ These only matter when `Workspace.StreamingEnabled` is on.
 | `CompressionLevel` | `6` | zstd level, from 1 (fastest) to 22 (smallest). On the test place: level 1 was 7.7 MB in 0.12 s of compressing, 6 was 6.2 MB in 0.34 s, 9 was 5.9 MB in 0.49 s, and 15 was 5.5 MB in 2.65 s. |
 | `UseEncodingService` | `true` | Use EncodingService for zstd, base64 and md5. Each is checked with a known answer first. |
 | `VerifyWrite` | `true` | Read the binary file back and check it. If the executor mangled it, delete it and write XML instead. |
-| `Folder` | `"SSI"` | The output folder in the executor's workspace. |
+| `Folder` | `"SSI"` | The output folder in the executor's workspace. It may be nested (`"Saves/SSI"`). SSI writes a small test file into it first; when that fails (no `makefolder`, or a `writefile` that can't create folders), every file goes straight into the workspace folder. `""` does that on purpose. |
 | `FileName` | `nil` | The default is `<place name> [<placeId>] <date>`. |
 | `FlushBytes` | `4 MB` | With `appendfile`, the file is written in pieces of this size. |
 | `WriteReport` | `true` | Write `... report.json`. |

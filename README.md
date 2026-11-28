@@ -113,7 +113,7 @@ synsaveinstance({ timeout = 15, SaveBytecode = true })
 
 ## Output
 
-Everything goes to your executor's workspace folder, under `SSI/`:
+Everything goes to your executor's workspace folder, whichever executor that is, under `SSI/`. If the executor can't make that folder or write into it, the files go straight into the workspace folder instead:
 
 | File | What it is |
 |---|---|
@@ -157,13 +157,13 @@ No client-side tool can get around these:
 
 `lune run tests/run.lune.luau` runs SSI outside Roblox. It loads `ssi.luau` in [Lune](https://github.com/lune-org/lune) against rbx-dom instances, saves a set of 44 instances that covers every common value type, and reads each file back with rbx-dom.
 
-**What the 29 tests cover:**
+**What the 31 tests cover:**
 
 - **Round trips:** model and place, as binary with zstd, binary with LZ4, and XML. Every property is compared: 1,630 values in the model, 1,674 in the place.
 - **Codecs:** md5, base64 and LZ4.
 - **Options:** the call forms, USSI option names and aliases, and unknown-option warnings.
 - **`saveinstance.luau`:** the USSI snippet, run as written.
-- **Bad executors:** a `writefile` that cuts files off, one that stops at NUL bytes, and one that can't be worked around.
+- **Bad executors:** a `writefile` that cuts files off, one that stops at NUL bytes, one that can't be worked around, and one that can't write into folders. A `getproperties` that returns another shape.
 - **Crash recovery:** the next save after a decompiler crash and after a property-read crash, each started from the "disk" as it was at the crash.
 - **Features:**
   - published-asset sources, server Scripts included

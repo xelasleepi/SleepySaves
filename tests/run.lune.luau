@@ -570,6 +570,15 @@ local function placeFile(files)
 	return nil
 end
 
+local function findLog(logs, text)
+	for _, l in logs do
+		if string.find(l, text, 1, true) then
+			return l
+		end
+	end
+	return nil
+end
+
 test("a writefile that cuts large files off is caught and worked around", function()
 	local E = newEnv()
 	local root = build(E.workspace)
@@ -609,6 +618,63 @@ test("a writefile that stops at the first NUL byte falls back to XML", function(
 	check(roblox.deserializeModel(data)[1].Name == root.Name, "the XML file doesn't load")
 end)
 
+test("an executor that can't write into folders saves into its workspace folder itself", function()
+	local E = newEnv()
+	local root = build(E.workspace)
+	local fsEnv, files = fakeFiles()
+	for _, name in { "writefile", "appendfile" } do
+		local real = fsEnv[name]
+		fsEnv[name] = function(path, data)
+			assert(not string.find(path, "[/\\]"), "no such folder")
+			real(path, data)
+		end
+	end
+	local _, result, logs = E.save(root, { Env = fsEnv })
+	local path, data = placeFile(files)
+	check(path and not string.find(path, "/"), "saved to " .. tostring(path))
+	check(result.incomplete == nil and #data == result.bytes, "the file is incomplete")
+	check(roblox.deserializeModel(data)[1].Name == root.Name, "the file doesn't load")
+	check(findLog(logs, "straight into its workspace folder"), "the fallback wasn't logged")
+	check(files["ssi-write-test.txt"] == nil and files["SSI/ssi-write-test.txt"] == nil, "the test file was left behind")
+end)
+
+test("a getproperties that returns another shape isn't used", function()
+	local shapes = {
+		names = function(inst)
+			return { "Name", "Size" }
+		end,
+		strings = function(inst)
+			local ok, size = pcall(function()
+				return inst.Size
+			end)
+			return { Name = inst.Name, Anchored = "true", Size = ok and tostring(size) or nil }
+		end,
+		good = function(inst)
+			local ok, size = pcall(function()
+				return inst.Size
+			end)
+			return { Name = inst.Name, Size = ok and size or nil }
+		end,
+	}
+	for shape, getproperties in shapes do
+		local E = newEnv()
+		local root = build(E.workspace)
+		local part = root:FindFirstChildWhichIsA("BasePart", true)
+		local data, _, logs = E.save(root, { Env = { getproperties = getproperties } })
+		local copy = roblox.deserializeModel(data)[1]
+		local saved
+		for _, d in copy:GetDescendants() do
+			if d.Name == part.Name and d.ClassName == part.ClassName then
+				saved = d
+				break
+			end
+		end
+		check(saved and saved.Size == part.Size, shape .. ": the part's Size wasn't saved right")
+		local rejected = findLog(logs, "getproperties returns something") ~= nil
+		check(rejected == (shape ~= "good"), shape .. (if rejected then ": rejected" else ": used"))
+	end
+end)
+
 test("a file that can't be written completely is reported, not called done", function()
 	local E = newEnv()
 	local root = build(E.workspace)
@@ -627,15 +693,6 @@ local function copyFiles(files)
 	end
 	return c
 end
-local function findLog(logs, text)
-	for _, l in logs do
-		if string.find(l, text, 1, true) then
-			return l
-		end
-	end
-	return nil
-end
-
 test("a script that crashed the decompiler is skipped on the next save", function()
 	local E = newEnv()
 	local root = build(E.workspace)

@@ -1,5 +1,5 @@
 --[[
-	SSI test suite. Runs without Roblox: ssi.luau is loaded in Lune (https://github.com/lune-org/lune) against
+	Sleepy Saves test suite. Runs without Roblox: sleepysaves.luau is loaded in Lune (https://github.com/lune-org/lune) against
 	rbx-dom instances, and every file it writes is read back by rbx-dom, an independent implementation of
 	Roblox's binary and XML formats.
 
@@ -33,7 +33,7 @@ if not dumpPath then
 		fs.writeFile(dumpPath, res.body)
 	end
 end
-local SOURCE = fs.readFile("ssi.luau")
+local SOURCE = fs.readFile("sleepysaves.luau")
 local DUMP = fs.readFile(dumpPath)
 
 ----------------------------------------------------------------------
@@ -323,7 +323,7 @@ end
 ----------------------------------------------------------------------
 -- Tests
 ----------------------------------------------------------------------
-print("SSI tests")
+print("Sleepy Saves tests")
 
 test("md5 known answers", function()
 	local T = exports(newEnv())
@@ -480,7 +480,7 @@ for _, V in VARIANTS do
 		check(#diffs == 0, #diffs .. " values differ:\n        " .. table.concat(diffs, "\n        ", 1, math.min(#diffs, 15)))
 		check(place:GetService("Lighting").TimeOfDay == "06:30:00", "Lighting.TimeOfDay")
 		local ss = place:GetService("ServerStorage")
-		check(ss:FindFirstChild("SSI_Saved") and ss.SSI_Saved:FindFirstChild("README"), "SSI_Saved.README")
+		check(ss:FindFirstChild("SleepySaves") and ss.SleepySaves:FindFirstChild("README"), "SleepySaves.README")
 		print(("        %d values identical, %d instances in the file, %d bytes"):format(compared, result.instances, #data))
 	end)
 end
@@ -635,7 +635,7 @@ test("an executor that can't write into folders saves into its workspace folder 
 	check(result.incomplete == nil and #data == result.bytes, "the file is incomplete")
 	check(roblox.deserializeModel(data)[1].Name == root.Name, "the file doesn't load")
 	check(findLog(logs, "straight into its workspace folder"), "the fallback wasn't logged")
-	check(files["ssi-write-test.txt"] == nil and files["SSI/ssi-write-test.txt"] == nil, "the test file was left behind")
+	check(files["sleepysaves-write-test.txt"] == nil and files["SleepySaves/sleepysaves-write-test.txt"] == nil, "the test file was left behind")
 end)
 
 test("a getproperties that returns another shape isn't used", function()
@@ -878,6 +878,255 @@ test("SafeMode's BoostFPS can't stop a save when rendering can't be turned off",
 	check(#roblox.deserializeModel(data)[1]:GetDescendants() > 0, "the saved model is empty")
 end)
 
+local function findNamed(root, name)
+	for _, d in root:GetDescendants() do
+		if d.Name == name then
+			return d
+		end
+	end
+	return nil
+end
+
+local function withLocalPlayer(E)
+	local players = E.game:GetService("Players")
+	local lp = Instance.new("Player")
+	lp.Name = "Tester"
+	lp.Parent = players
+	players.LocalPlayer = lp
+	local pg = Instance.new("PlayerGui")
+	pg.Parent = lp
+	local ps = Instance.new("PlayerScripts")
+	ps.Parent = lp
+	return lp, pg, ps
+end
+
+test("UI and scripts the game hands out at runtime go into StarterGui and StarterPlayerScripts", function()
+	for _, on in { true, false } do
+		local E = newEnv()
+		local _, pg, ps = withLocalPlayer(E)
+		local sg = E.game:GetService("StarterGui")
+		local main = Instance.new("ScreenGui")
+		main.Name = "Main"
+		main.Parent = sg
+		local liveMain = Instance.new("ScreenGui") -- the live copy of StarterGui.Main
+		liveMain.Name = "Main"
+		liveMain.Parent = pg
+		local runtime = Instance.new("ScreenGui") -- made by a script at runtime: StarterGui doesn't have it
+		runtime.Name = "ShopUI"
+		runtime.Parent = pg
+		local label = Instance.new("TextLabel")
+		label.Name = "Price"
+		label.Parent = runtime
+		local sps = Instance.new("StarterPlayerScripts")
+		sps.Parent = E.game:GetService("StarterPlayer")
+		local given = Instance.new("LocalScript")
+		given.Name = "Given"
+		given.Source = "print(1)"
+		given.Parent = ps
+		local data, _, logs = E.save(nil, { LocalPlayerToStarter = on })
+		local place = roblox.deserializePlace(data)
+		local saved = place:GetService("ServerStorage"):FindFirstChild("SleepySaves")
+		local fileSG = place:GetService("StarterGui")
+		local fileSPS = place:GetService("StarterPlayer"):FindFirstChildOfClass("StarterPlayerScripts")
+		if on then
+			check(fileSG:FindFirstChild("ShopUI") and fileSG.ShopUI:FindFirstChild("Price"), "the runtime UI isn't in StarterGui")
+			check(#fileSG:GetChildren() == 2, "StarterGui has " .. #fileSG:GetChildren() .. " children, not 2")
+			check(fileSPS and fileSPS:FindFirstChild("Given"), "the runtime script isn't in StarterPlayerScripts")
+			check(saved.PlayerGui:FindFirstChild("Main") and not saved.PlayerGui:FindFirstChild("ShopUI"),
+				"SleepySaves.PlayerGui should keep only the live copy of Main")
+			check(findLog(logs, "LocalPlayerToStarter"), "the move wasn't logged")
+		else
+			check(not fileSG:FindFirstChild("ShopUI") and saved.PlayerGui:FindFirstChild("ShopUI"),
+				"LocalPlayerToStarter = false still moved the UI")
+		end
+	end
+end)
+
+test("gethiddenproperties gives hidden values in one call, and a wrong shape isn't used", function()
+	local red = Color3.new(1, 0, 0)
+	for _, shape in { "map", "list" } do
+		local E = newEnv()
+		local root = build(E.workspace)
+		local part = root:FindFirstChildWhichIsA("BasePart", true)
+		local calls = 0
+		local data, _, logs = E.save(root, { Env = { gethiddenproperties = function()
+			calls += 1
+			if shape == "list" then
+				return { "Color3uint8" }
+			end
+			return { Color3uint8 = red }
+		end } })
+		local saved = findNamed(roblox.deserializeModel(data)[1], part.Name)
+		if shape == "map" then
+			check(saved and saved.Color == red, "the bulk hidden value wasn't used")
+			check(calls > 2, "called " .. calls .. " times")
+		else
+			check(saved and saved.Color == part.Color, "a wrong-shape result changed the file")
+			check(findLog(logs, "gethiddenproperties returns something"), "the wrong shape wasn't rejected")
+		end
+	end
+end)
+
+test("getmodules finds ModuleScripts the game hid from the tree", function()
+	local E = newEnv()
+	local hidden = Instance.new("ModuleScript")
+	hidden.Name = "HiddenConfig"
+	hidden.Source = "return 42"
+	local data = E.save(nil, { Env = { getmodules = function()
+		return { hidden }
+	end } })
+	local found = findNamed(roblox.deserializePlace(data), "HiddenConfig")
+	check(found and found:IsA("ModuleScript"), "the hidden module isn't in the file")
+	check(string.find(found.Source, "return 42", 1, true), "its source wasn't saved")
+end)
+
+test("KillAllScripts closes game script threads, and leaves executor and Roblox threads alone", function()
+	local E = newEnv()
+	local root = build(E.workspace)
+	local antiSave = Instance.new("LocalScript")
+	antiSave.Name = "AntiSave"
+	antiSave.Parent = root
+	local loop = Instance.new("ModuleScript")
+	loop.Name = "Loop"
+	loop.Parent = root
+	local coreScript = Instance.new("LocalScript")
+	coreScript.Parent = E.game:GetService("CoreGui")
+	local function parked()
+		return coroutine.create(function()
+			coroutine.yield()
+		end)
+	end
+	local tGame, tModule, tExec, tCore, tNone = parked(), parked(), parked(), parked(), parked()
+	local owner = { [tGame] = antiSave, [tModule] = loop, [tExec] = antiSave, [tCore] = coreScript }
+	local _, _, logs = E.save(root, { KillAllScripts = true, Env = {
+		getallthreads = function()
+			return { tGame, tModule, tExec, tCore, tNone }
+		end,
+		getscriptfromthread = function(th)
+			return owner[th]
+		end,
+		isexecutorthread = function(th)
+			return th == tExec
+		end,
+	} })
+	check(coroutine.status(tGame) == "dead" and coroutine.status(tModule) == "dead", "game threads weren't closed")
+	check(coroutine.status(tExec) == "suspended", "an executor thread was closed")
+	check(coroutine.status(tCore) == "suspended", "a CoreGui thread was closed")
+	check(coroutine.status(tNone) == "suspended", "a thread with no script was closed")
+	check(findLog(logs, "closed 2 of their threads"), "the count wasn't logged")
+end)
+
+test("scripts with functions the decompiler stubbed out go to the web decompiler, and the better version is kept", function()
+	local E = newEnv()
+	local root = build(E.workspace)
+	local stubbed = Instance.new("ModuleScript")
+	stubbed.Name = "Stubbed"
+	stubbed.Source = "return 'complete'"
+	stubbed.Parent = root
+	local worse = Instance.new("ModuleScript") -- the web result is no better here, so the executor's stays
+	worse.Name = "Worse"
+	worse.Source = "return 'executor'"
+	worse.Parent = root
+	local STUB = 'error("irreducible bytecode cannot be decompiled safely")'
+	local webCalls = 0
+	local data, result = E.save(root, {
+		WebDecompile = true,
+		WebDecompiler = function(_, scr)
+			webCalls += 1
+			if scr.Name == "Stubbed" then
+				return scr.Source
+			end
+			return STUB .. "\n" .. STUB
+		end,
+		Env = { decompile = function(scr)
+			if scr.Name == "Stubbed" or scr.Name == "Worse" then
+				return "local x = 1\n" .. STUB
+			end
+			return scr.Source
+		end },
+	})
+	local copy = roblox.deserializeModel(data)[1]
+	check(copy.Stubbed.Source == "return 'complete'", "the web decompiler's complete version wasn't used")
+	check(string.find(copy.Worse.Source, "local x = 1", 1, true), "a worse web result replaced the executor's")
+	check(webCalls == 2, "web decompiler calls: " .. webCalls)
+	check(result.scripts.webCompleted == 1 and result.scripts.partial == 1, "stats: completed "
+		.. tostring(result.scripts.webCompleted) .. ", still partial " .. tostring(result.scripts.partial))
+end)
+
+test("Roblox's runtime services are left out, other players' tools and leaderstats are kept", function()
+	local E = newEnv()
+	local stats = E.game:GetService("Stats")
+	local junk = Instance.new("Folder")
+	junk.Name = "PerformanceJunk"
+	junk.Parent = stats
+	local players = E.game:GetService("Players")
+	local other = Instance.new("Player")
+	other.Name = "Other"
+	other.Parent = players
+	local backpack = Instance.new("Backpack")
+	backpack.Parent = other
+	local sword = Instance.new("Tool")
+	sword.Name = "Sword"
+	sword.Parent = backpack
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Parent = sword
+	local ls = Instance.new("Folder")
+	ls.Name = "leaderstats"
+	ls.Parent = other
+	local cash = Instance.new("IntValue")
+	cash.Name = "Cash"
+	cash.Parent = ls
+	local data = E.save(nil, {})
+	local place = roblox.deserializePlace(data)
+	local saved = place:GetService("ServerStorage"):FindFirstChild("SleepySaves")
+	check(not findNamed(place, "PerformanceJunk"), "the Stats service was saved")
+	local op = saved:FindFirstChild("OtherPlayers")
+	check(op and op:FindFirstChild("Other"), "other players weren't saved")
+	check(op.Other:FindFirstChild("Backpack") and op.Other.Backpack:FindFirstChild("Sword")
+		and op.Other.Backpack.Sword:FindFirstChild("Handle"), "the other player's tool is missing")
+	check(op.Other:FindFirstChild("leaderstats") and op.Other.leaderstats:FindFirstChild("Cash"), "leaderstats missing")
+	-- SaveOtherPlayers = false
+	local E2 = newEnv()
+	local o2 = Instance.new("Player")
+	o2.Name = "Other"
+	o2.Parent = E2.game:GetService("Players")
+	local f = Instance.new("Folder")
+	f.Name = "leaderstats"
+	f.Parent = o2
+	local place2 = roblox.deserializePlace((E2.save(nil, { SaveOtherPlayers = false })))
+	check(not place2:GetService("ServerStorage").SleepySaves:FindFirstChild("OtherPlayers"), "SaveOtherPlayers = false still saved them")
+end)
+
+test("without a working gethiddenproperty, UGCValidationService reads hidden properties", function()
+	local green = Color3.new(0, 1, 0)
+	local on, calls = true, 0
+	roblox.implementMethod("UGCValidationService", "GetPropertyValue", function(_, _inst, name)
+		calls += 1
+		return if on and name == "Color3uint8" then green else nil
+	end)
+	-- the test executor has no gethiddenproperty: "auto" uses it
+	local E = newEnv()
+	local root = build(E.workspace)
+	local part = root:FindFirstChildWhichIsA("BasePart", true)
+	local data, _, logs = E.save(root, {})
+	local saved = findNamed(roblox.deserializeModel(data)[1], part.Name)
+	check(saved and saved.Color == green, "the UGCValidationService value wasn't used")
+	check(findLog(logs, "UGCValidationService is used"), "not logged")
+	-- a working gethiddenproperty: "auto" leaves it out
+	calls = 0
+	local E2 = newEnv()
+	E2.save(build(E2.workspace), { Env = { gethiddenproperty = function(_, name)
+		return if name == "StreamingEnabled" then false else nil
+	end } })
+	check(calls == 0, "used although gethiddenproperty works")
+	-- UseUGCValidation = false
+	local E3 = newEnv()
+	E3.save(build(E3.workspace), { UseUGCValidation = false })
+	check(calls == 0, "used although UseUGCValidation = false")
+	on = false -- later tests get nil from it
+end)
+
 test("scripts from published assets get their original source, server Scripts too", function()
 	local E = newEnv()
 	local function car(sources)
@@ -978,7 +1227,7 @@ test("saveinstance.luau runs the usual USSI snippet", function()
 	local E = newEnv()
 	local root = build(E.workspace)
 	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/saveinstance.luau"] = fs.readFile("saveinstance.luau")
-	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/ssi.luau"] = SOURCE
+	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"] = SOURCE
 	local got
 	-- USSI's Callback receives the file contents; the test hooks go in Env as usual
 	local opts = E.options({ Callback = function(data)
@@ -991,6 +1240,18 @@ test("saveinstance.luau runs the usual USSI snippet", function()
 	check(type(got) == "string", "Callback got no data")
 	local copy = roblox.deserializeModel(got)[1]
 	check(copy.Name == root.Name and #copy:GetDescendants() == #root:GetDescendants(), "the model came through")
+end)
+
+test("the old ssi.luau link still runs Sleepy Saves", function()
+	local E = newEnv()
+	local root = build(E.workspace)
+	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"] = SOURCE
+	local opts, state = E.options({})
+	-- what an old snippet does: loadstring(game:HttpGet(".../ssi.luau"))(target, options)
+	local result = E.env.loadstring(fs.readFile("ssi.luau"), "ssi")(root, opts)
+	check(type(state.captured) == "string" and result and result.format, "nothing was saved")
+	check(#roblox.deserializeModel(state.captured)[1]:GetDescendants() == #root:GetDescendants(), "the model came through")
+	check(findLog(state.logs, "Sleepy Saves 1."), "it didn't run Sleepy Saves")
 end)
 
 test("unknown option names are warned about", function()

@@ -22,7 +22,7 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Lint
-        run: selene ssi.luau saveinstance.luau
+        run: selene sleepysaves.luau saveinstance.luau ssi.luau
 
       - name: Cache the API dump
         uses: actions/cache@v4
@@ -30,5 +30,5 @@ jobs:
           path: tests/.cache
           key: api-dump-${{ hashFiles('tests/run.lune.luau') }}
 
-      - name: Tests (SSI in Lune, every file read back by rbx-dom)
+      - name: Tests (Sleepy Saves in Lune, every file read back by rbx-dom)
         run: lune run tests/run.lune.luau

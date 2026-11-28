@@ -1,6 +1,6 @@
 --!nocheck
 --[[
-	UniversalSynSaveInstance-compatible entry point for SSI: https://github.com/xelasleepi/SSI (MIT).
+	UniversalSynSaveInstance-compatible entry point for Sleepy Saves: https://github.com/xelasleepi/SSI (MIT).
 	Written by an AI: Claude, by Anthropic, in Claude Code.
 
 	The usual USSI snippet works; only the repo URL changes:
@@ -10,11 +10,11 @@
 		synsaveinstance({ timeout = 15, SaveBytecode = true })
 
 	Also synsaveinstance(game, options), synsaveinstance(workspace.Map, options) and
-	synsaveinstance({ a, b }, options). It downloads ssi.luau once, then runs it with the same arguments.
+	synsaveinstance({ a, b }, options). It downloads sleepysaves.luau once, then runs it with the same arguments.
 	USSI's option names are understood (docs/OPTIONS.md has the table); the two names that mean something
-	different in SSI (IgnoreNotArchivable, Callback) keep USSI's meaning here.
+	different in Sleepy Saves (IgnoreNotArchivable, Callback) keep USSI's meaning here.
 ]]
-local URL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/ssi.luau"
+local URL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"
 local source
 
 local function ussi(t)
@@ -28,7 +28,7 @@ return function(a, b)
 		-- selene: allow(incorrect_standard_library_use)
 		source = game:HttpGet(URL, true) -- executors add HttpGet to game
 	end
-	local chunk = assert(loadstring(source, "=SSI"))
+	local chunk = assert(loadstring(source, "=SleepySaves"))
 	if typeof(a) == "Instance" or (type(a) == "table" and typeof(a[1]) == "Instance") then
 		return chunk(a, ussi(b))
 	end

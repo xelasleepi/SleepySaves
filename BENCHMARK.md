@@ -1,8 +1,10 @@
-# SSI vs the community saveinstance
+# Sleepy Saves vs the community saveinstance
 
-Measured 2026-11-27 in Roblox Studio, on the same place, the same objects and in the same session. Section 2 was re-run with SSI 1.3.0 on 2026-11-28, with the same result: 35,154 / 35,160 values, the same six misses, and an 85 KB file.
+*Sleepy Saves was called SSI until 1.4.0; the older results below were measured under that name.*
 
-- **SSI**: `ssi.luau` 1.2.0 (this repo; section 2 re-checked with 1.3.0). It was written by an AI (Claude, by Anthropic), and so were this benchmark and its scripts.
+Measured 2026-11-27 in Roblox Studio, on the same place, the same objects and in the same session. Section 2 was re-run with Sleepy Saves 1.3.0 on 2026-11-28, with the same result: 35,154 / 35,160 values, the same six misses, and an 85 KB file.
+
+- **Sleepy Saves**: `sleepysaves.luau` 1.2.0 (this repo; section 2 re-checked with 1.3.0). It was written by an AI (Claude, by Anthropic), and so were this benchmark and its scripts.
 - **Fork**: `verysigmapro/UniversalSynSaveInstance-With-Save-Terrain`, `saveinstance.luau`, 3,487 lines. This is the file the old config loaded. The original `luau/UniversalSynSaveInstance` repo on GitHub returns 404. USSI itself continues at [codeberg.org/phoriah/UniversalSynSaveInstance](https://codeberg.org/phoriah/UniversalSynSaveInstance), and that version is much newer than this fork; this page doesn't measure it yet.
 
 ## 1. Does it start?
@@ -12,7 +14,7 @@ The fork can't run as shipped:
 - Line 89 does `loadstring(game:HttpGet(".../luau/SomeHub/main/UniversalMethodFinder.luau"))()` with no `pcall`. That URL returns 404, so the script errors before it saves anything.
 - It also needs `luau/SomeHub/main/RequireOnlineModule.luau` (404) for sha384, unless the executor has `crypt.hash`.
 
-SSI downloads one file, the Roblox API dump. It caches the dump and falls back to ReflectionService when the download fails.
+Sleepy Saves downloads one file, the Roblox API dump. It caches the dump and falls back to ReflectionService when the download fails.
 
 To test the fork's saving code anyway, the benchmark replaces those downloads with local stubs (`bench/pack_fork.lune.luau`, which only rewrites the `HttpGet` calls). The rest of the fork is unchanged.
 
@@ -36,14 +38,14 @@ Both tools ran without `gethiddenproperty`. Decompiling was stubbed to return ea
 
 ### Results
 
-| | SSI binary (default) | SSI XML | Fork (XML only) |
+| | Sleepy Saves binary (default) | Sleepy Saves XML | Fork (XML only) |
 |---|---|---|---|
 | Values identical to the original | **35,154 / 35,160 (99.98%)** | **35,154 / 35,160 (99.98%)** | 33,427 / 35,160 (95.07%) |
 | Engine columns identical | 850 / 857 | 850 / 857 | 835 / 857 |
 | File size | **85 KB** | 1.8 MB | 956 KB |
 | Time | 0.45 to 0.6 s | 0.55 to 0.6 s | 0.18 s |
 
-The fork is faster on a small model because it skips the engine-serializer pass, which is what recovers the data it loses below. Most of SSI's time here is parsing the 8.5 MB API dump. On the whole place, SSI is several times faster (section 3).
+The fork is faster on a small model because it skips the engine-serializer pass, which is what recovers the data it loses below. Most of Sleepy Saves' time here is parsing the 8.5 MB API dump. On the whole place, Sleepy Saves is several times faster (section 3).
 
 **What the fork loses (1,733 values):**
 
@@ -54,9 +56,9 @@ The fork is faster on a small model because it skips the engine-serializer pass,
 - **One part's `CustomPhysicalProperties`.**
 - **Script sources** get the fork's own header prepended. This isn't data loss, but the source no longer matches.
 
-**What SSI misses (6 values):** all six are on one synthetic, empty `MeshPart` (no mesh). The engine recomputes its NaN mass data on load, which would happen with any saver.
+**What Sleepy Saves misses (6 values):** all six are on one synthetic, empty `MeshPart` (no mesh). The engine recomputes its NaN mass data on load, which would happen with any saver.
 
-With an exact `gethiddenproperty` emulation, SSI scores the same 99.98%.
+With an exact `gethiddenproperty` emulation, Sleepy Saves scores the same 99.98%.
 
 The fork couldn't be given the same advantage. Its save function sets `gethiddenproperty = nil` at line 2010 (`if OPTIONS and gethiddenproperty then`, which is always true), so even on an executor it reads hidden properties only through `UGCValidationService:GetPropertyValue`. That call is blocked in Studio. When I emulated just that call, the fork aborted silently at line 2789: it then reads the same property from a default instance without `pcall`, and that read needs the same capability. On an executor where `GetPropertyValue` works, the fork may recover some of the hidden values above. This benchmark can't show how many.
 
@@ -64,18 +66,18 @@ The fork couldn't be given the same advantage. Its save function sets `gethidden
 
 The whole 66k-instance place, in the same minute, with decompiling stubbed for both. The fork got a zero-cost script hash, so its time isn't inflated by Luau hashing.
 
-| | SSI binary | SSI XML | Fork |
+| | Sleepy Saves binary | Sleepy Saves XML | Fork |
 |---|---|---|---|
 | Time | **10.6 s** | **6.3 s** | 48.2 s |
 | Size | **12.4 MB** | 118.3 MB | 85.8 MB |
 | Instances | 66,082 | 66,082 | 64,499 |
 
-- SSI's XML is bigger than the fork's because SSI writes every property and also keeps non-Archivable instances (1,583 more instances here).
+- Sleepy Saves' XML is bigger than the fork's because Sleepy Saves writes every property and also keeps non-Archivable instances (1,583 more instances here).
 - Binary takes longer than XML in Studio because the LZ4 compressor runs in Luau there. Executors with `lz4compress` do that part natively.
 
 ## 4. Features (from the fork's source, not its docs)
 
-| | SSI | Fork |
+| | Sleepy Saves | Fork |
 |---|---|---|
 | Starts today | yes | no (dead SomeHub dependency) |
 | Output | binary .rbxl (LZ4) or XML, checked by reading back | XML only |
@@ -99,3 +101,26 @@ The scripts are in `bench/`, and [bench/README.md](bench/README.md) has the step
 4. `3_run_both.luau` runs both tools.
 5. Export the `SSI_Stash*` folders, rebuild the XML files with `unstash`, and import them under `ServerStorage.SSI_ImpFork` and `SSI_ImpOurs`.
 6. `4_compare.luau` prints the per-value results.
+
+## A real game on Wave, against the current USSI
+
+On 2026-11-28 both saved the same game (place 117316454635032) on Wave 1.6.3: the current USSI from Codeberg with every option that adds content, and Sleepy Saves 1.3.0 (then called SSI) with the same. They ran 18 minutes apart in different servers, so the players and some runtime objects differ. The files were read back with rbx-dom in Lune.
+
+| | Sleepy Saves 1.3.0 | USSI (Codeberg) |
+|---|---|---|
+| File | 10.2 MB | 19.7 MB |
+| Instances | 241,561 | 72,883 |
+| Recovered animations (KeyframeSequences) | **87** (5,991 keyframes) | 0 |
+| Scripts with decompiled code | 1,561 | 1,561 |
+| Functions Wave's decompiler stubbed out | 690 in 352 scripts | 690 in 352 scripts |
+| Unions with geometry | 2 of 294 | 2 of 294 |
+| UI in StarterGui | none (it was in `SleepySaves/PlayerGui`) | none (it was in `Players/<you>/PlayerGui`) |
+| Other players' tools | 1 | 14 |
+| Streaming pass | 224 requests, 32 parts more, 66 streamed-out parts kept | none |
+
+- **Animations** are most of the difference in instances: Sleepy Saves recovered the KeyframeSequences of the animations the game had loaded. USSI saved the 185 Animation objects with their ids only, and those don't play in Studio for anyone but their owner.
+- **The file is half the size** because USSI puts every script's bytecode in its source. Sleepy Saves only does that for scripts it couldn't decompile.
+- **Scripts are the same**, because both used Wave's decompiler.
+- **Unions:** Wave's `gethiddenproperty` can't read `SolidMeshHolder`, and SerializationService didn't answer on Wave, so both lost the shapes. Sleepy Saves listed the 250 unions it couldn't read.
+
+Fixed in 1.4.0 after this comparison: the UI the game hands out at runtime now goes into StarterGui (`LocalPlayerToStarter`); other players' tools and `leaderstats` are saved (`SaveOtherPlayers`); scripts with stubbed-out functions go to the web decompiler when it's on; and Roblox's runtime services (`Stats`, `ScriptContext`, ...) are left out.

@@ -1,13 +1,13 @@
 # Options
 
-Pass options as a table: `loadstring(...)({ ... })`, or set `getgenv().SSI_OPTIONS` (or `_G.SSI_OPTIONS`) before running. Anything you leave out keeps its default. The defaults live in the `DEFAULTS` table at the top of `ssi.luau`.
+Pass options as a table: `loadstring(...)({ ... })`, or set `getgenv().SLEEPYSAVES_OPTIONS` (or `_G.SLEEPYSAVES_OPTIONS`) before running. Anything you leave out keeps its default. The defaults live in the `DEFAULTS` table at the top of `sleepysaves.luau`.
 
-Option names are case-insensitive (`decompile = false` works). A name SSI doesn't know is reported in the console, so typos don't pass silently.
+Option names are case-insensitive (`decompile = false` works). A name Sleepy Saves doesn't know is reported in the console, so typos don't pass silently.
 
 What to save can also go first, the way USSI and Synapse took it:
 
 ```lua
-local ssi = loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/ssi.luau"))
+local ssi = loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"))
 ssi({ ... })                        -- the whole game
 ssi(game, { ... })                  -- the whole game
 ssi(workspace.Map, { ... })         -- one instance, as a model
@@ -25,17 +25,19 @@ Each call runs one complete save, so the same `ssi` can be called again later. T
 | `ScriptsOnly` | `false` | Keep only scripts and the instances on the way to them. Branches without a script are dropped, and so are non-script children of scripts. The instances that are kept still have all their properties. Much faster and smaller when you only want the code. |
 | `SavePlayerCharacters` | `false` | Keep other players' characters in Workspace. |
 | `SaveLocalCharacter` | `false` | Keep your own character in Workspace. |
-| `SaveLocalPlayer` | `true` | Copy your PlayerGui, PlayerScripts, Backpack and StarterGear into `SSI_Saved`. Their live state often differs from the Starter copies. |
+| `SaveLocalPlayer` | `true` | Copy your PlayerGui, PlayerScripts, Backpack and StarterGear into `SleepySaves`. Their live state often differs from the Starter copies. |
+| `LocalPlayerToStarter` | `true` | What your PlayerGui and PlayerScripts have that StarterGui and StarterPlayerScripts don't (UI and scripts the game hands out at runtime) goes into StarterGui and StarterPlayerScripts in the file, so Studio shows the game's UI. Live copies of what those already have stay in `SleepySaves`. |
+| `SaveOtherPlayers` | `true` | What other players carry that reaches your client: Backpack tools, `leaderstats` and the rest, under `SleepySaves.OtherPlayers.<name>`. Their tools are often the only copy of the game's weapons on the client. |
 | `SkipRobloxDefaults` | `true` | Leave out Roblox's own PlayerModule, chat scripts and default GUIs from the copies above. A same-named copy in StarterPlayerScripts / StarterGui means the game ships its own, and then it's kept. |
 | `NilInstances` | `true` | Save instances parented to nil, plus scripts the game hid. See [hidden scripts](HOW-IT-WORKS.md#nil-instances-and-hidden-scripts). |
 | `MaxNilInstances` | `50000` | Cap on the nil roots saved. |
-| `SaveUnknownServices` | `true` | Children of services that aren't normal place services go into `SSI_Saved/Service_<name>`. |
+| `SaveUnknownServices` | `true` | Children of services that aren't normal place services go into `SleepySaves/Service_<name>`. |
 | `IgnoreNotArchivable` | `false` | `true` skips instances with `Archivable = false`, which is what Studio's own save does. By default they're saved. |
 | `IgnoreDefaultProperties` | `false` | `true` leaves out values equal to a fresh `Instance.new` of the class. That matters for XML size; with binary the saving is small. |
 | `IgnoreList` | `{}` | Instances, class names or whole services to leave out, with their descendants. Example: `{ workspace.Map, "Sound", game.Lighting }`. |
 | `IgnoreProperties` | `{}` | Properties never written: `"Transparency"` (every class) or `"Part.Color"` (one class). |
 | `MaxDepth` | `1000` | Instances nested deeper than this move up under their ancestor at that depth. Nothing is dropped; only the nesting changes. Studio can't open files nested about 1,750 levels deep, and some games build towers like that to break saveinstances. `math.huge` turns it off. |
-| `ExtraInstances` | `{}` | More instances to save in place mode, under `SSI_Saved/Extra`. Example: something in CoreGui or a nil instance you hold a reference to. |
+| `ExtraInstances` | `{}` | More instances to save in place mode, under `SleepySaves/Extra`. Example: something in CoreGui or a nil instance you hold a reference to. |
 | `Anonymous` | `false` | Replace your Name and DisplayName with `Player`, and your UserId with `1`, in saved strings and scripts. A table such as `{ Name = "Builder", UserId = 2 }` picks the replacements. |
 
 `IgnoreList`, `DecompileIgnore`, `IgnoreProperties` and `ExtraInstances` also accept a dictionary, the way USSI takes them: `{ Sound = true, [workspace.Map] = true }`.
@@ -48,16 +50,16 @@ Each call runs one complete save, so the same `ssi` can be called again later. T
 | `DecompileTimeout` | `30` | Seconds per script before giving up. |
 | `SaveBytecode` | `true` | Put the bytecode (base64) in a comment inside scripts that couldn't be decompiled, so you can decompile them later. |
 | `DecompileIgnore` | `{}` | Instances or class names whose scripts aren't decompiled (they get a short comment instead). |
-| `DecompileCache` | `true` | Keep decompiled scripts in `SSI/decompile-cache/<placeId>.json` and reuse them. The key is `getscripthash`, or md5 of the bytecode. |
+| `DecompileCache` | `true` | Keep decompiled scripts in `SleepySaves/decompile-cache/<placeId>.json` and reuse them. The key is `getscripthash`, or md5 of the bytecode. |
 | `DecompileThreads` | `1` | How many executor `decompile` calls may run at once. Only helps when your executor's `decompile` yields, for example when it calls a server. |
 | `CrashGuard` | `true` | Note each script in a small file before decompiling it. A script still noted at the next start crashed the game. It's skipped from then on, or sent to the web decompiler when that's on, and it's remembered in the decompile cache. |
 | `RetryCrashedScripts` | `false` | Decompile scripts that crashed an earlier save again. |
-| `RecoverScriptsFromAssets` | `true` | A model inserted from a published asset keeps the asset's id in `SourceAssetId`. SSI loads that asset (`InsertService:LoadLocalAsset`, else `game:GetObjects`) to get its scripts as published, with comments and original names. That works for server Scripts too, which otherwise can't be saved. With `true`, it's used for server Scripts and for scripts the decompiler fails on. With `"prefer"`, it's used for every script it covers. Changes the game made after publishing aren't in it, and the script says so in its first line. |
+| `RecoverScriptsFromAssets` | `true` | A model inserted from a published asset keeps the asset's id in `SourceAssetId`. Sleepy Saves loads that asset (`InsertService:LoadLocalAsset`, else `game:GetObjects`) to get its scripts as published, with comments and original names. That works for server Scripts too, which otherwise can't be saved. With `true`, it's used for server Scripts and for scripts the decompiler fails on. With `"prefer"`, it's used for every script it covers. Changes the game made after publishing aren't in it, and the script says so in its first line. |
 | `MaxAssetLoads` | `100` | Most assets loaded for that. |
 | `AssetBudgetSeconds` | `60` | Time limit for loading them. |
 | `SourceCache` | `nil` | `{ [script] = source }`: sources you already have, used as they are. |
 | `BytecodeTimeout` | `3` | Seconds a `getscriptbytecode` call may take before the script is treated as having no bytecode. |
-| `WebDecompile` | `false` | `true` (or `"fallback"`): scripts the executor can't decompile go to the web decompiler. That covers an error, a timeout, "failed" text, or empty output for real bytecode. `"prefer"`: every script goes to the web first, and the executor is the backup. **This sends the game's client bytecode to a third-party service.** |
+| `WebDecompile` | `false` | `true` (or `"fallback"`): scripts the executor can't decompile go to the web decompiler. That covers an error, a timeout, "failed" text, or empty output for real bytecode. `"prefer"`: every script goes to the web first, and the executor is the backup. **This sends the game's client bytecode to a third-party service.** Scripts the executor decompiled with some functions stubbed out ("irreducible bytecode cannot be decompiled safely") are sent too, and the version with fewer stubs is kept. |
 | `WebDecompiler` | `"luacid"` | Which service. See below. |
 | `WebDecompilerKey` | `nil` | API key for luacid.dev, for higher limits. |
 
@@ -83,7 +85,7 @@ Each call runs one complete save, so the same `ssi` can be called again later. T
   The service must answer 2xx with the source as the body. Errors in the form `{"error":{"code","message"}}` are shown in the script's comment.
 - **A function** `function(bytecode, script) return source end`, to run any decompiler you like.
 
-On every service, SSI:
+On every service, Sleepy Saves:
 
 - waits for `Retry-After` on a 429
 - stops sending after a 401 or 403, or after 8 timeouts or server errors in a row
@@ -93,8 +95,9 @@ On every service, SSI:
 
 | Option | Default | Description |
 |---|---|---|
-| `UseGetProperties` | `true` | Use `getproperties(instance)` bulk reads when the executor has it (Volt). It's checked on a test Part first: other executors have a function with that name that returns another shape, and then it isn't used. |
+| `UseGetProperties` | `true` | Use `getproperties(instance)` bulk reads when the executor has it (Volt). It's checked on a test Part first: other executors have a function with that name that returns another shape, and then it isn't used. `gethiddenproperties(instance)` (every hidden value in one call) is used the same way, after the same kind of check. |
 | `UseGetHiddenProperty` | `true` | `false` never calls `gethiddenproperty`. Turn it off if it crashes your executor. The engine serializer and the fallbacks still run. After a save that crashed while reading properties, the next save turns it off by itself, unless you set it. |
+| `UseUGCValidation` | `"auto"` | `UGCValidationService:GetPropertyValue` reads hidden properties without any executor function. `"auto"` uses it when the executor has no working `gethiddenproperty` (as USSI does). `true` uses it after the other sources everywhere; `false` never. USSI's `RiskyServicesDisabled = { UGC = ... }` maps to this. |
 | `UseSerializationService` | `true` | Use the engine serializer for properties scripts can't read. |
 | `OracleClasses` | unions, MeshParts, Terrain, wraps, curves, AnimationClips, styles, Path2D, AnimationRigData, FaceControls, MaterialVariants, TerrainDetail, WeldConstraints, SurfaceAppearances, Humanoids, Decals, WrapTargets | Classes (and their subclasses) sent through the engine serializer. |
 | `OracleBatch` | `64` | Instances per serializer call. |
@@ -131,7 +134,7 @@ These only matter when `Workspace.StreamingEnabled` is on.
 
 | Option | Default | Description |
 |---|---|---|
-| `RecoverAnimations` | `true` | Load the KeyframeSequence behind every AnimationId found, with `KeyframeSequenceProvider`, and save it under `SSI_Saved/Animations`. |
+| `RecoverAnimations` | `true` | Load the KeyframeSequence behind every AnimationId found, with `KeyframeSequenceProvider`, and save it under `SleepySaves/Animations`. |
 | `MaxAnimations` | `400` | Cap on the animations loaded. |
 | `AnimBudgetSeconds` | `120` | Time limit. |
 
@@ -144,7 +147,7 @@ These only matter when `Workspace.StreamingEnabled` is on.
 | `CompressionLevel` | `6` | zstd level, from 1 (fastest) to 22 (smallest). On the test place: level 1 was 7.7 MB in 0.12 s of compressing, 6 was 6.2 MB in 0.34 s, 9 was 5.9 MB in 0.49 s, and 15 was 5.5 MB in 2.65 s. |
 | `UseEncodingService` | `true` | Use EncodingService for zstd, base64 and md5. Each is checked with a known answer first. |
 | `VerifyWrite` | `true` | Read the binary file back and check it. If the executor mangled it, delete it and write XML instead. |
-| `Folder` | `"SSI"` | The output folder in the executor's workspace. It may be nested (`"Saves/SSI"`). SSI writes a small test file into it first; when that fails (no `makefolder`, or a `writefile` that can't create folders), every file goes straight into the workspace folder. `""` does that on purpose. |
+| `Folder` | `"SleepySaves"` | The output folder in the executor's workspace (`"SSI"` before 1.4.0; the old decompile cache there is still read). It may be nested (`"Saves/SleepySaves"`). Sleepy Saves writes a small test file into it first; when that fails (no `makefolder`, or a `writefile` that can't create folders), every file goes straight into the workspace folder. `""` does that on purpose. |
 | `FileName` | `nil` | The default is `<place name> [<placeId>] <date>`. |
 | `FlushBytes` | `4 MB` | With `appendfile`, the file is written in pieces of this size. |
 | `WriteReport` | `true` | Write `... report.json`. |
@@ -153,21 +156,21 @@ These only matter when `Workspace.StreamingEnabled` is on.
 | `ShowStatus` | `true` | Show the progress label. |
 | `AntiIdle` | `true` | Prevent the 20-minute idle kick during long saves. |
 | `SafeMode` | `false` | Kick yourself after the streaming pass. Everything already loaded stays in memory, nothing streams out, and the server can't react during the save. It also turns on `KillAllScripts` and `BoostFPS`, unless you set those. |
-| `KillAllScripts` | `false` | Before saving, disable the game's running LocalScripts and client Scripts. Disabling a script stops its threads and connections, including the modules it required, so anti-save code can't change things mid-save. The file still gets each script's own `Disabled` value. The game may stop responding afterwards; that's expected. |
+| `KillAllScripts` | `false` | Before saving, disable the game's running LocalScripts and client Scripts. Disabling a script stops its threads and connections, including the modules it required, so anti-save code can't change things mid-save. The file still gets each script's own `Disabled` value. The game may stop responding afterwards; that's expected. With `getallthreads` and `getscriptfromthread`, it also closes threads that belong to game scripts (a module's loop keeps running after its script is disabled). Executor threads and Roblox's own are left alone. |
 | `BoostFPS` | `false` | Turn 3D rendering off while saving, then back on. Less time goes to rendering, so the save is faster. |
 | `Callback` | `nil` | `function(result)`, called when the save is done. See below. |
 | `DataCallback` | `nil` | `function(data, format)`: gets the file contents, and no place file is written. `format` is `"binary"` or `"xml"`. Reports and the decompile cache are still written. |
-| `ReadMe` | `true` | Put a `README` ModuleScript with notes and the run info in `SSI_Saved`. |
+| `ReadMe` | `true` | Put a `README` ModuleScript with notes and the run info in `SleepySaves`. |
 | `ShutdownWhenDone` | `false` | Close the game a second after a successful save. |
 | `CopyToClipboard` | `false` | Also put the file on the clipboard with `setrbxclipboard`, so you can paste it straight into Studio. Use it for small saves. |
 | `OnProgress` | `nil` | `function(stage, done, total)`, called with the same progress the status line shows. |
-| `ApiDumpURLs` | the Roblox-Client-Tracker Full-API-Dump, then API-Dump | Where the API dump comes from, in order. It's cached as `SSI/api-dump-<version>.json`. |
+| `ApiDumpURLs` | the Roblox-Client-Tracker Full-API-Dump, then API-Dump | Where the API dump comes from, in order. It's cached as `SleepySaves/api-dump-<version>.json`. |
 
 ### Callback result
 
 ```lua
 {
-	path = "SSI/My Game [123] 2026-11-27 12-00-00.rbxl",
+	path = "SleepySaves/My Game [123] 2026-11-27 12-00-00.rbxl",
 	format = "binary",   -- or "xml" (also when the binary write fell back to XML)
 	bytes = 13249681,
 	instances = 66082,
@@ -181,7 +184,7 @@ These only matter when `Workspace.StreamingEnabled` is on.
 }
 ```
 
-`path` is `nil` with `DataCallback`. `incomplete` is set to a message when the file on disk still didn't match what was written after every retry. `scripts` also counts `fromAssets` (original sources recovered), `crashSkipped` and `versionProblems` (scripts the decompiler couldn't handle because of the bytecode version).
+`path` is `nil` with `DataCallback`. `scripts.partial` counts scripts the decompiler left with stubbed-out functions, and `scripts.webCompleted` the ones the web decompiler finished. `incomplete` is set to a message when the file on disk still didn't match what was written after every retry. `scripts` also counts `fromAssets` (original sources recovered), `crashSkipped` and `versionProblems` (scripts the decompiler couldn't handle because of the bytecode version).
 
 `timings` gives the seconds spent in each phase: `waitForGame`, `startup`, `apiDump`, `streaming`, `collect`, `animations`, `hiddenProperties`, `terrain`, `scripts` and `write`. It also has four parts measured inside those phases:
 
@@ -203,14 +206,14 @@ synsaveinstance({ timeout = 15, SaveBytecode = true })
 -- also synsaveinstance(game, options), synsaveinstance(workspace.Map, options), synsaveinstance({ a, b }, options)
 ```
 
-USSI's option names work with `ssi.luau` too.
+USSI's option names work with `sleepysaves.luau` too.
 
-Two names exist in both tools with different meanings: `IgnoreNotArchivable` and `Callback`. They follow USSI's meaning in two cases: when you go through `saveinstance.luau`, or when the table contains any USSI-only name (`noscripts`, `timeout`, `FilePath`, `mode = "full"`, ...). SSI's own `Mode` values (`"place"`, `"objects"`, `"scripts"`) don't count. Otherwise SSI's meaning applies.
+Two names exist in both tools with different meanings: `IgnoreNotArchivable` and `Callback`. They follow USSI's meaning in two cases: when you go through `saveinstance.luau`, or when the table contains any USSI-only name (`noscripts`, `timeout`, `FilePath`, `mode = "full"`, ...). Sleepy Saves' own `Mode` values (`"place"`, `"objects"`, `"scripts"`) don't count. Otherwise Sleepy Saves' meaning applies.
 
-| USSI option | In SSI |
+| USSI option | In Sleepy Saves |
 |---|---|
 | `mode = "full"` / `"optimized"` | `Mode = "place"` |
-| `mode = "scripts"` | `ScriptsOnly = true`. USSI keeps the whole tree around each script; SSI keeps only the path to it. |
+| `mode = "scripts"` | `ScriptsOnly = true`. USSI keeps the whole tree around each script; Sleepy Saves keeps only the path to it. |
 | `mode = "invalidmode"` (or any other) | `Mode = "objects"` with `ExtraInstances` (and `Object`) as the objects |
 | `Object` | the instance to save. `game` means the whole place. |
 | `noscripts` | `Decompile = not noscripts` |
@@ -218,7 +221,7 @@ Two names exist in both tools with different meanings: `IgnoreNotArchivable` and
 | `DecompileJobless` | `Decompile = false`. Sources already in the decompile cache are still used. |
 | `FilePath` | `FileName` |
 | `Callback` (USSI meaning) | `DataCallback`: the file contents, and no file is written |
-| `IgnoreNotArchivable` (USSI meaning), `IgnoreArchivable` | the opposite of SSI's `IgnoreNotArchivable`: `true` saves `Archivable = false` instances |
+| `IgnoreNotArchivable` (USSI meaning), `IgnoreArchivable` | the opposite of Sleepy Saves' `IgnoreNotArchivable`: `true` saves `Archivable = false` instances |
 | `IgnoreDefaultProps` | `IgnoreDefaultProperties` |
 | `RemovePlayerCharacters` | `SavePlayerCharacters = not RemovePlayerCharacters` |
 | `IsolateLocalPlayer = true` | `SaveLocalPlayer = true` (already the default) |
@@ -245,18 +248,18 @@ Two names exist in both tools with different meanings: `IgnoreNotArchivable` and
 | `RiskyServicesDisabled = { Encoding = true }` | `UseEncodingService = false` |
 | `SaveBytecode`, `DecompileIgnore`, `IgnoreList`, `IgnoreProperties`, `ExtraInstances`, `NilInstances`, `IgnoreDefaultProperties`, `ShowStatus`, `SafeMode`, `AntiIdle`, `Anonymous`, `ReadMe`, `ShutdownWhenDone`, `KillAllScripts`, `BoostFPS`, `MaxDepth`, `TreatUnionsAsParts`, `SourceCache`, `BytecodeTimeout`, `CopyToClipboard`, `RecoverScriptsFromAssets`, `CompressionLevel` | same name, same meaning |
 
-Some USSI names are accepted but change nothing. Either SSI already does the job on its own, or the option doesn't apply:
+Some USSI names are accepted but change nothing. Either Sleepy Saves already does the job on its own, or the option doesn't apply:
 
 - `scriptcache`, `SaveCacheInterval`, `AlternativeWritefile`
 - `SaveNotCreatable`, `NotCreatableFixes`, `NilInstancesFixes`
 - `IsolatePlayers`, `SavePlayers`, `IsolateStarterPlayer`, `RemovePlayers`
 - `IgnoreSharedStrings`, `SharedStringOverwrite`
 - `IgnorePropertiesOfNotScriptsOnScriptsMode`, `IsModel`, `decomptype`, `__DEBUG_MODE`, `Debug`, `Verbose`
-- `AvoidFileOverwrite`, `Overwrite` (SSI's file names include the date and time)
+- `AvoidFileOverwrite`, `Overwrite` (Sleepy Saves' file names include the date and time)
 
 The console lists the ones you passed, with the reason for each.
 
-One difference in defaults: USSI leaves out nil instances and default property values unless you ask for them. SSI saves both, because its goal is to save as much as possible.
+One difference in defaults: USSI leaves out nil instances and default property values unless you ask for them. Sleepy Saves saves both, because its goal is to save as much as possible.
 
 ## Testing
 

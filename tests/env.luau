@@ -1,5 +1,5 @@
--- Runs ssi.luau under Lune against rbx-dom instances (Lune's roblox library), so SSI can be tested without
--- Roblox. Only the engine methods SSI calls are filled in here; everything else is Lune's own implementation.
+-- Runs sleepysaves.luau under Lune against rbx-dom instances (Lune's roblox library), so Sleepy Saves can be tested without
+-- Roblox. Only the engine methods Sleepy Saves calls are filled in here; everything else is Lune's own implementation.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
@@ -31,8 +31,14 @@ local function implementEngine()
 	roblox.implementMethod("Players", "GetPlayerFromCharacter", function()
 		return nil
 	end)
-	roblox.implementMethod("Players", "GetPlayers", function()
-		return {}
+	roblox.implementMethod("Players", "GetPlayers", function(players)
+		local list = {}
+		for _, c in players:GetChildren() do
+			if c.ClassName == "Player" then
+				table.insert(list, c)
+			end
+		end
+		return list
 	end)
 	roblox.implementMethod("CollectionService", "GetTags", function(_, inst)
 		return inst:GetTags()
@@ -81,7 +87,7 @@ function Env.new(source, dump)
 		task = task,
 		Instance = roblox.Instance,
 		Enum = roblox.Enum,
-		print = function() end, -- SSI's log lines are collected through Options.Env.trace instead
+		print = function() end, -- Sleepy Saves' log lines are collected through Options.Env.trace instead
 		warn = function() end,
 	}
 	for name, v in roblox do
@@ -94,7 +100,7 @@ function Env.new(source, dump)
 	end
 	local self = { game = game, workspace = workspace, env = env, source = source, dump = dump }
 	function self.load()
-		return luau.load(source, { debugName = "ssi.luau", environment = env, injectGlobals = true })
+		return luau.load(source, { debugName = "sleepysaves.luau", environment = env, injectGlobals = true })
 	end
 	-- The options every test save uses (no GUI, no streaming, the API dump from memory, a decompiler that
 	-- returns the real source). Returns the options and a table that collects the output and the log.

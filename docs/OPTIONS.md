@@ -7,7 +7,7 @@ Option names are case-insensitive (`decompile = false` works). A name Sleepy Sav
 What to save can also go first, the way USSI and Synapse took it:
 
 ```lua
-local ssi = loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"))
+local ssi = loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"))
 ssi({ ... })                        -- the whole game
 ssi(game, { ... })                  -- the whole game
 ssi(workspace.Map, { ... })         -- one instance, as a model
@@ -200,7 +200,7 @@ The console prints the same numbers as `Time: ...` at the end, and `report.json`
 `saveinstance.luau` takes USSI's snippet as it is. Only the repo URL changes:
 
 ```lua
-local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/", SSI = "saveinstance" }
+local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/", SSI = "saveinstance" }
 local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
 synsaveinstance({ timeout = 15, SaveBytecode = true })
 -- also synsaveinstance(game, options), synsaveinstance(workspace.Map, options), synsaveinstance({ a, b }, options)

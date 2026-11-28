@@ -1226,15 +1226,15 @@ end)
 test("saveinstance.luau runs the usual USSI snippet", function()
 	local E = newEnv()
 	local root = build(E.workspace)
-	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/saveinstance.luau"] = fs.readFile("saveinstance.luau")
-	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"] = SOURCE
+	Env.http["https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/saveinstance.luau"] = fs.readFile("saveinstance.luau")
+	Env.http["https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"] = SOURCE
 	local got
 	-- USSI's Callback receives the file contents; the test hooks go in Env as usual
 	local opts = E.options({ Callback = function(data)
 		got = data
 	end, timeout = 15, SaveBytecode = true, Env = { capture = false } })
 	-- the snippet from USSI's README, with only the repo URL changed
-	local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/", SSI = "saveinstance" }
+	local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/", SSI = "saveinstance" }
 	local synsaveinstance = E.env.loadstring(E.game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
 	synsaveinstance(root, opts)
 	check(type(got) == "string", "Callback got no data")
@@ -1245,7 +1245,7 @@ end)
 test("the old ssi.luau link still runs Sleepy Saves", function()
 	local E = newEnv()
 	local root = build(E.workspace)
-	Env.http["https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"] = SOURCE
+	Env.http["https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"] = SOURCE
 	local opts, state = E.options({})
 	-- what an old snippet does: loadstring(game:HttpGet(".../ssi.luau"))(target, options)
 	local result = E.env.loadstring(fs.readFile("ssi.luau"), "ssi")(root, opts)

@@ -1,11 +1,11 @@
 --!nocheck
 --[[
-	UniversalSynSaveInstance-compatible entry point for Sleepy Saves: https://github.com/xelasleepi/SSI (MIT).
+	UniversalSynSaveInstance-compatible entry point for Sleepy Saves: https://github.com/xelasleepi/SleepySaves (MIT).
 	Written by an AI: Claude, by Anthropic, in Claude Code.
 
 	The usual USSI snippet works; only the repo URL changes:
 
-		local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/", SSI = "saveinstance" }
+		local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/", SSI = "saveinstance" }
 		local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
 		synsaveinstance({ timeout = 15, SaveBytecode = true })
 
@@ -14,7 +14,7 @@
 	USSI's option names are understood (docs/OPTIONS.md has the table); the two names that mean something
 	different in Sleepy Saves (IgnoreNotArchivable, Callback) keep USSI's meaning here.
 ]]
-local URL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"
+local URL = "https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"
 local source
 
 local function ussi(t)

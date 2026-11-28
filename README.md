@@ -1,8 +1,8 @@
 # Sleepy Saves: standalone saveinstance for Roblox
 
-*Called SSI before 1.4.0. Old links to `ssi.luau` still work.*
+*Called SSI before 1.4.0, at `github.com/xelasleepi/SSI`. Old links, including `ssi.luau` ones, still work.*
 
-[![test](https://github.com/xelasleepi/SSI/actions/workflows/test.yml/badge.svg)](https://github.com/xelasleepi/SSI/actions/workflows/test.yml)
+[![test](https://github.com/xelasleepi/SleepySaves/actions/workflows/test.yml/badge.svg)](https://github.com/xelasleepi/SleepySaves/actions/workflows/test.yml)
 
 > **This project is AI-made.** [Claude](https://www.anthropic.com/claude), an AI model by Anthropic, wrote the code, the documentation and the benchmark, working in Claude Code. A person directed the work, chose what to build, and asked for proof instead of claims.
 >
@@ -63,13 +63,13 @@ The fork loses union geometry, CollectionService tags, weld offsets and MeshPart
 Paste into your executor:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"))()
 ```
 
 With options:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"))({
+loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"))({
 	DecompileTimeout = 20,
 	WebDecompile = true, -- send scripts your executor can't decompile to luacid.dev
 })
@@ -110,7 +110,7 @@ Every option is listed in **[docs/OPTIONS.md](docs/OPTIONS.md)**.
 Keep your snippet and change the repo URL. `saveinstance.luau` takes the same arguments and option names:
 
 ```lua
-local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SSI/main/", SSI = "saveinstance" }
+local Params = { RepoURL = "https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/", SSI = "saveinstance" }
 local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
 synsaveinstance({ timeout = 15, SaveBytecode = true })
 ```

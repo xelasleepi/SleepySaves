@@ -1,15 +1,15 @@
 --!nocheck
 --[[
 	Sleepy Saves - a standalone saveinstance for Roblox executors (it was called SSI before 1.4.0).
-	https://github.com/xelasleepi/SSI  (MIT). Written by an AI: Claude, by Anthropic, in Claude Code.
+	https://github.com/xelasleepi/SleepySaves  (MIT). Written by an AI: Claude, by Anthropic, in Claude Code.
 
 	Writes the client's view of the current place to a binary .rbxl (or .rbxlx with Format = "xml") in the
 	executor's workspace folder, under SleepySaves/. Nothing is fetched at runtime except the Roblox API dump (cached
 	after the first run).
 
 	Usage:
-		loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"))()
-		loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SSI/main/sleepysaves.luau"))({ Format = "xml" })
+		loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"))()
+		loadstring(game:HttpGet("https://raw.githubusercontent.com/xelasleepi/SleepySaves/main/sleepysaves.luau"))({ Format = "xml" })
 	or set getgenv().SLEEPYSAVES_OPTIONS = { ... } before running, or run a local copy with loadstring(readfile("sleepysaves.luau"))().
 	What to save can go first: (game, options), (workspace.Map, options), ({ a, b }, options).
 	Every option is in DEFAULTS below and in docs/OPTIONS.md. Names are case-insensitive, and USSI's names work
